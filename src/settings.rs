@@ -22,6 +22,38 @@ fn key_choices() -> Vec<String> {
     keys
 }
 
+/// German names for the POI sections in scummap.bin.
+fn section_label(section: &str) -> &str {
+    match section {
+        "Points of interest" => "Orte",
+        "Outposts" => "Außenposten",
+        "Bunkers" => "Bunker",
+        "Quests" => "Quests",
+        "Buildings" => "Gebäude",
+        "Vehicles" => "Fahrzeuge",
+        "Water sources" => "Wasserquellen",
+        "Radiation" => "Strahlung",
+        "Loot containers" => "Loot-Behälter",
+        "Construction materials" => "Baumaterial",
+        "Crops" => "Pflanzen",
+        "Fishing" => "Angeln",
+        "Hunting" => "Jagd",
+        "Other" => "Sonstiges",
+        other => other,
+    }
+}
+
+fn section_toggle(ui: &mut egui::Ui, list: &mut Vec<String>, section: &str) {
+    let mut on = list.iter().any(|s| s == section);
+    if ui.checkbox(&mut on, "").changed() {
+        if on {
+            list.push(section.to_string());
+        } else {
+            list.retain(|s| s != section);
+        }
+    }
+}
+
 fn key_label(key: &str) -> String {
     if key.is_empty() {
         return "keine".into();
@@ -44,6 +76,7 @@ struct SettingsApp {
     saved: Config,
     monitors: Vec<Monitor>,
     keys: Vec<String>,
+    sections: Vec<String>,
     message: String,
 }
 
@@ -66,6 +99,7 @@ impl SettingsApp {
                     || self.config.toggle_key != self.saved.toggle_key
                     || self.config.zoom_in_key != self.saved.zoom_in_key
                     || self.config.zoom_out_key != self.saved.zoom_out_key
+                    || self.config.map_key != self.saved.map_key
                     || self.config.interval_ms != self.saved.interval_ms
                     || self.config.press_key != self.saved.press_key;
                 self.saved = self.config.clone();
@@ -169,7 +203,28 @@ impl eframe::App for SettingsApp {
                 ui.label("Herauszoomen");
                 Self::key_combo(ui, "zout", &mut self.config.zoom_out_key, &self.keys, true);
                 ui.end_row();
+
+                ui.label("Große Karte");
+                Self::key_combo(ui, "map", &mut self.config.map_key, &self.keys, true);
+                ui.end_row();
             });
+
+            if !self.sections.is_empty() {
+                ui.add_space(12.0);
+                ui.strong("Markierungen");
+                egui::Grid::new("pois").num_columns(3).spacing([16.0, 4.0]).show(ui, |ui| {
+                    ui.label("");
+                    ui.label("Minimap");
+                    ui.label("Große Karte");
+                    ui.end_row();
+                    for section in &self.sections {
+                        ui.label(section_label(section));
+                        section_toggle(ui, &mut self.config.poi_sections, section);
+                        section_toggle(ui, &mut self.config.map_poi_sections, section);
+                        ui.end_row();
+                    }
+                });
+            }
 
             ui.add_space(12.0);
             ui.horizontal(|ui| {
@@ -204,12 +259,23 @@ pub fn run() -> Result<()> {
         eprintln!("cannot list monitors: {e:#}");
         Vec::new()
     });
-    let app = SettingsApp { saved: config.clone(), config, monitors, keys: key_choices(), message: String::new() };
+    let mut sections: Vec<String> = match crate::data::Pois::load(&config.data_dir().join("scummap.bin")) {
+        Ok(p) => p.categories.into_values().map(|c| c.section).collect(),
+        Err(e) => {
+            eprintln!("cannot read the markers: {e:#}");
+            Vec::new()
+        }
+    };
+    // Same order as the defaults first, the rest alphabetically.
+    let order = Config::default().map_poi_sections;
+    sections.sort_by_key(|s| (order.iter().position(|o| o == s).unwrap_or(usize::MAX), s.clone()));
+    sections.dedup();
+    let app = SettingsApp { saved: config.clone(), config, monitors, keys: key_choices(), sections, message: String::new() };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("SCUM MiniMap – Einstellungen")
             .with_app_id("scum-minimap-settings")
-            .with_inner_size([620.0, 640.0]),
+            .with_inner_size([620.0, 760.0]),
         ..Default::default()
     };
     eframe::run_native("scum-minimap-settings", options, Box::new(|_| Ok(Box::new(app))))

@@ -27,6 +27,14 @@ pub struct Frame<'a> {
     pub rotate: bool,
 }
 
+/// Camera of the full map: centre in normalised map coordinates and zoom.
+#[derive(Clone, Copy, Debug)]
+pub struct MapCamera {
+    pub mx: f64,
+    pub my: f64,
+    pub px_per_map: f64,
+}
+
 pub struct Renderer {
     pub tiles: Tiles,
     pub pois: Pois,
@@ -71,8 +79,9 @@ impl Renderer {
             let heading_deg = hy.atan2(hx).to_degrees() as f32;
             let rotation = if frame.rotate { -90.0 - heading_deg } else { 0.0 };
             let px_per_map = MAP_METRES / frame.view_metres * size as f64;
-            self.draw_tiles(&mut pm, &mask, mx, my, px_per_map, rotation, cx, cy);
-            self.draw_pois(&mut pm, &mask, mx, my, px_per_map, rotation, cx, cy);
+            self.draw_tiles(&mut pm, Some(&mask), (size as f64 / 2.0, size as f64 / 2.0), mx, my, px_per_map, rotation, cx, cy);
+            let sections = self.sections.clone();
+            self.draw_pois(&mut pm, Some(&mask), size as f64 / 2.0, &sections, 13.0, mx, my, px_per_map, rotation, cx, cy);
             draw_player(&mut pm, cx, cy, if frame.rotate { -90.0 } else { heading_deg });
             if frame.rotate {
                 self.draw_north(&mut pm, rotation, cx, cy, radius);
@@ -89,18 +98,20 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_tiles(&mut self, pm: &mut Pixmap, mask: &Mask, mx: f64, my: f64, px_per_map: f64, rotation: f32, cx: f32, cy: f32) {
+    fn draw_tiles(&mut self, pm: &mut Pixmap, mask: Option<&Mask>, (half_w, half_h): (f64, f64), mx: f64, my: f64, px_per_map: f64, rotation: f32, cx: f32, cy: f32) {
         let level = self.tiles.level_for(px_per_map);
         let (lw, lh) = (self.tiles.levels[level].width as f64, self.tiles.levels[level].height as f64);
         let (cols, rows) = (self.tiles.levels[level].columns, self.tiles.levels[level].rows);
         let scale = px_per_map / lw; // screen px per level px
         let (lcx, lcy) = (mx * lw, my * lh);
-        let half = (self.size as f64 / 2.0) / scale + 2.0;
+        let (hw, hh) = (half_w / scale + 2.0, half_h / scale + 2.0);
         let t = TILE as f64;
-        let c0 = ((lcx - half) / t).floor().max(0.0) as u32;
-        let r0 = ((lcy - half) / t).floor().max(0.0) as u32;
-        let c1 = (((lcx + half) / t).floor() as i64).clamp(-1, cols as i64 - 1);
-        let r1 = (((lcy + half) / t).floor() as i64).clamp(-1, rows as i64 - 1);
+        let c0 = ((lcx - hw) / t).floor().max(0.0) as u32;
+        let r0 = ((lcy - hh) / t).floor().max(0.0) as u32;
+        let c1 = (((lcx + hw) / t).floor() as i64).clamp(-1, cols as i64 - 1);
+        let r1 = (((lcy + hh) / t).floor() as i64).clamp(-1, rows as i64 - 1);
+        let visible = ((c1 - c0 as i64 + 1).max(0) * (r1 - r0 as i64 + 1).max(0)) as usize;
+        self.tiles.cache_limit = crate::data::CACHE_MIN.max(visible * 3 / 2);
         let ppaint = PixmapPaint { quality: FilterQuality::Bilinear, ..PixmapPaint::default() };
         for row in r0 as i64..=r1 {
             for col in c0 as i64..=c1 {
@@ -110,15 +121,15 @@ impl Renderer {
                     .pre_rotate(rotation)
                     .pre_scale(scale as f32, scale as f32)
                     .pre_translate((col as f64 * t - lcx) as f32, (row as f64 * t - lcy) as f32);
-                pm.draw_pixmap(0, 0, tile.as_ref(), &ppaint, tf, Some(mask));
+                pm.draw_pixmap(0, 0, tile.as_ref(), &ppaint, tf, mask);
             }
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_pois(&self, pm: &mut Pixmap, mask: &Mask, mx: f64, my: f64, px_per_map: f64, rotation: f32, cx: f32, cy: f32) {
+    fn draw_pois(&self, pm: &mut Pixmap, mask: Option<&Mask>, half_px: f64, sections: &HashSet<String>, labels_px: f32, mx: f64, my: f64, px_per_map: f64, rotation: f32, cx: f32, cy: f32) {
         let tf = Transform::from_translate(cx, cy).pre_rotate(rotation);
-        let reach = (self.size as f64 / 2.0) / px_per_map;
+        let reach = half_px / px_per_map;
         let mut labels = Vec::new();
         for m in &self.pois.markers {
             let (dx, dy) = (m.x as f64 - mx, m.y as f64 - my);
@@ -126,18 +137,19 @@ impl Renderer {
                 continue;
             }
             let Some(cat) = self.pois.categories.get(&m.category) else { continue };
-            if !self.sections.contains(&cat.section) {
+            if !sections.contains(&cat.section) {
                 continue;
             }
             let mut p = tiny_skia::Point::from_xy((dx * px_per_map) as f32, (dy * px_per_map) as f32);
             tf.map_point(&mut p);
             let c = cat.color;
             let color = Color::from_rgba8((c >> 16) as u8, (c >> 8) as u8, c as u8, 255);
-            if let Some(dot) = PathBuilder::from_circle(p.x, p.y, 4.0) {
-                pm.fill_path(&dot, &paint(color), FillRule::Winding, Transform::identity(), Some(mask));
+            let radius = (px_per_map / 3500.0).clamp(2.5, 5.0) as f32;
+            if let Some(dot) = PathBuilder::from_circle(p.x, p.y, radius) {
+                pm.fill_path(&dot, &paint(color), FillRule::Winding, Transform::identity(), mask);
                 let mut s = Stroke::default();
                 s.width = 1.2;
-                pm.stroke_path(&dot, &paint(Color::from_rgba8(10, 12, 14, 220)), &s, Transform::identity(), Some(mask));
+                pm.stroke_path(&dot, &paint(Color::from_rgba8(10, 12, 14, 220)), &s, Transform::identity(), mask);
             }
             if matches!(m.category, 26 | 27 | 80) {
                 if let Some(t) = &m.title {
@@ -145,10 +157,75 @@ impl Renderer {
                 }
             }
         }
-        for (p, text) in labels {
-            let width = self.text_width(&text, 13.0);
-            self.draw_text(pm, &text, p.x - width / 2.0, p.y - 8.0, 13.0, [240, 240, 235], Some(mask));
+        if labels_px <= 0.0 {
+            return;
         }
+        for (p, text) in labels {
+            let width = self.text_width(&text, labels_px);
+            self.draw_text(pm, &text, p.x - width / 2.0, p.y - 8.0, labels_px, [240, 240, 235], mask);
+        }
+    }
+
+    /// Draws the full-screen map into a `w`×`h` pixmap.
+    pub fn draw_full_map(&mut self, w: u32, h: u32, cam: &MapCamera, position: Option<Position>, sections: &HashSet<String>) -> Pixmap {
+        let mut pm = Pixmap::new(w.max(1), h.max(1)).expect("pixmap");
+        pm.fill(Color::from_rgba8(8, 11, 14, 235));
+        let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+        let half = (w.max(h) as f64) / 2.0 * 1.05;
+        self.draw_tiles(&mut pm, None, (w as f64 / 2.0, h as f64 / 2.0), cam.mx, cam.my, cam.px_per_map, 0.0, cx, cy);
+
+        // Sector grid (5×5) with names.
+        let to_screen = |x: f64, y: f64| ((cx as f64 + (x - cam.mx) * cam.px_per_map) as f32, (cy as f64 + (y - cam.my) * cam.px_per_map) as f32);
+        let mut grid = PathBuilder::new();
+        for i in 0..=5 {
+            let k = i as f64 / 5.0;
+            let (x0, y0) = to_screen(k, 0.0);
+            let (x1, y1) = to_screen(k, 1.0);
+            grid.move_to(x0, y0);
+            grid.line_to(x1, y1);
+            let (x0, y0) = to_screen(0.0, k);
+            let (x1, y1) = to_screen(1.0, k);
+            grid.move_to(x0, y0);
+            grid.line_to(x1, y1);
+        }
+        if let Some(path) = grid.finish() {
+            let mut s = Stroke::default();
+            s.width = 1.5;
+            pm.stroke_path(&path, &paint(Color::from_rgba8(255, 255, 255, 70)), &s, Transform::identity(), None);
+        }
+        for row in 0..5 {
+            for col in 0..5 {
+                let (x, y) = to_screen(col as f64 / 5.0, row as f64 / 5.0);
+                let name = sector((col as f64 + 0.5) / 5.0, (row as f64 + 0.5) / 5.0);
+                self.draw_text(&mut pm, &name, x + 8.0, y + 24.0, 20.0, [255, 210, 140], None);
+            }
+        }
+
+        let labels = if cam.px_per_map > 2500.0 { 15.0 } else { 0.0 };
+        self.draw_pois(&mut pm, None, half, sections, labels, cam.mx, cam.my, cam.px_per_map, 0.0, cx, cy);
+
+        if let Some(p) = position {
+            let (px, py) = p.map_point();
+            let (sx, sy) = to_screen(px, py);
+            let (hx, hy) = p.heading();
+            draw_player(&mut pm, sx, sy, hy.atan2(hx).to_degrees() as f32);
+        }
+
+        // Header and help line.
+        let bar = Rect::from_xywh(0.0, 0.0, w as f32, 44.0).unwrap();
+        pm.fill_rect(bar, &paint(Color::from_rgba8(21, 26, 31, 235)), Transform::identity(), None);
+        let place = position
+            .map(|p| {
+                let (mx, my) = p.map_point();
+                let town = self.pois.settlement_at(mx, my).map(|s| s.name.clone()).unwrap_or_else(|| "Wildnis".into());
+                format!("{}  ·  {}", sector(mx, my), town)
+            })
+            .unwrap_or_else(|| "Position unbekannt".into());
+        self.draw_text(&mut pm, &format!("SCUM MiniMap  ·  {place}"), 16.0, 29.0, 20.0, [233, 238, 242], None);
+        let help = "Mausrad: Zoom   ·   Ziehen: Verschieben   ·   Rechtsklick: zum Spieler   ·   M / Esc: Schließen";
+        let hw = self.text_width(help, 15.0);
+        self.draw_text(&mut pm, help, w as f32 - hw - 16.0, 28.0, 15.0, [150, 160, 170], None);
+        pm
     }
 
     fn draw_north(&self, pm: &mut Pixmap, rotation: f32, cx: f32, cy: f32, radius: f32) {

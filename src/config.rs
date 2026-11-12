@@ -37,6 +37,10 @@ pub struct Config {
     pub always_visible: bool,
     /// Window classes treated as SCUM (KWin resourceClass, lower case).
     pub game_classes: Vec<String>,
+    /// Key that opens the full map (SCUM's map key).
+    pub map_key: String,
+    /// POI sections drawn on the full map.
+    pub map_poi_sections: Vec<String>,
     /// POI sections drawn on the minimap.
     pub poi_sections: Vec<String>,
     /// Directory with map-tiles.bin, scummap.bin and fonts.
@@ -63,6 +67,13 @@ impl Default for Config {
             rotate: false,
             always_visible: false,
             game_classes: vec!["steam_app_513710".into(), "scum-win64-shipping.exe".into(), "scum.exe".into()],
+            map_key: "KEY_M".into(),
+            map_poi_sections: [
+                "Points of interest", "Outposts", "Bunkers", "Quests", "Buildings", "Vehicles", "Water sources", "Radiation",
+                "Loot containers",
+            ]
+            .map(String::from)
+            .to_vec(),
             poi_sections: ["Points of interest", "Outposts", "Bunkers", "Quests"].map(String::from).to_vec(),
             data_dir: String::new(),
         }

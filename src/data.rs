@@ -219,9 +219,11 @@ pub struct Tiles {
     pub levels: Vec<Level>,
     cache: HashMap<(usize, u32, u32), (u64, tiny_skia::Pixmap)>,
     clock: u64,
+    /// Cache size in tiles; grows with the visible area (full map) and shrinks back for the minimap.
+    pub cache_limit: usize,
 }
 
-const CACHE_LIMIT: usize = 48;
+pub const CACHE_MIN: usize = 48;
 
 impl Tiles {
     pub fn open(path: &Path) -> Result<Tiles> {
@@ -258,7 +260,7 @@ impl Tiles {
             }
             levels.push(Level { width, height, columns, rows, entries });
         }
-        Ok(Tiles { file, levels, cache: HashMap::new(), clock: 0 })
+        Ok(Tiles { file, levels, cache: HashMap::new(), clock: 0, cache_limit: CACHE_MIN })
     }
 
     /// Coarsest level that still has at least `px_per_map` pixels across the map.
@@ -277,10 +279,12 @@ impl Tiles {
         let key = (level, col, row);
         if !self.cache.contains_key(&key) {
             let pixmap = self.decode(level, col, row).map_err(|e| eprintln!("tile {key:?}: {e:#}")).ok()?;
-            if self.cache.len() >= CACHE_LIMIT {
-                if let Some(old) = self.cache.iter().min_by_key(|(_, (t, _))| *t).map(|(k, _)| *k) {
-                    self.cache.remove(&old);
-                }
+            while self.cache.len() >= self.cache_limit.max(1) {
+                let Some(old) = self.cache.iter().min_by_key(|(_, (t, _))| *t).map(|(k, _)| *k)
+                else {
+                    break;
+                };
+                self.cache.remove(&old);
             }
             self.cache.insert(key, (0, pixmap));
         }

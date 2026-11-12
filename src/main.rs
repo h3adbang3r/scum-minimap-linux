@@ -1,6 +1,7 @@
 mod config;
 mod data;
 mod focus;
+mod fullmap;
 mod input;
 mod outputs;
 mod overlay;
@@ -209,7 +210,20 @@ fn render_test(args: &[String]) -> Result<()> {
         view_metres: args.get(2).and_then(|v| v.parse().ok()).unwrap_or(config.view_metres),
         rotate: args.get(3).is_some_and(|v| v == "rotate"),
     };
-    let pm = r.draw(&frame);
+    let pm = if args.get(3).is_some_and(|v| v == "map") {
+        let (mx, my) = pos.map_point();
+        let cam = render::MapCamera { mx, my, px_per_map: frame.view_metres };
+        let sections = config.map_poi_sections.iter().cloned().collect();
+        let t = std::time::Instant::now();
+        r.draw_full_map(1920, 1080, &cam, Some(pos), &sections);
+        eprintln!("full map rendered in {:?}", t.elapsed());
+        let t = std::time::Instant::now();
+        let pm = r.draw_full_map(1920, 1080, &cam, Some(pos), &sections);
+        eprintln!("again (cached tiles) in {:?}", t.elapsed());
+        pm
+    } else {
+        r.draw(&frame)
+    };
     pm.save_png(args.get(1).context("output missing")?)?;
     Ok(())
 }
