@@ -20,9 +20,16 @@ für Windows; Karte, POIs und Schrift stammen beim Bauen aus diesem Projekt.
 ```bash
 git clone https://github.com/h3adbang3r/scum-minimap-linux.git
 cd scum-minimap-linux/packaging/arch
-makepkg -si
+makepkg -sif
 sudo usermod -aG input $USER     # für Hotkeys und Chat-Pause, danach neu anmelden
 scum-minimap doctor
+```
+
+Aktualisieren:
+
+```bash
+cd scum-minimap-linux && git pull
+cd packaging/arch && makepkg -sif
 ```
 
 ## Einrichtung
