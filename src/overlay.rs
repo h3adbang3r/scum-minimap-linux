@@ -2,6 +2,7 @@
 //! A layer surface on the `overlay` layer stays above fullscreen games.
 
 use crate::config::Config;
+use crate::fullmap::FullMap;
 use crate::data::Position;
 use crate::render::{to_argb8888, Frame, Renderer, Status};
 use anyhow::{Context, Result};
@@ -15,16 +16,24 @@ use smithay_client_toolkit::{
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
+    seat::{
+        pointer::{cursor_shape::CursorShapeManager, PointerEvent, PointerEventKind, PointerHandler},
+        Capability, SeatHandler, SeatState,
+    },
     shell::{
         wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
         WaylandSurface,
     },
     shm::{slot::SlotPool, Shm, ShmHandler},
 };
+use smithay_client_toolkit::reexports::protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
+    Shape, WpCursorShapeDeviceV1,
+};
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use wayland_client::{
     globals::registry_queue_init,
-    protocol::{wl_output, wl_shm, wl_surface},
+    protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
     Connection, QueueHandle,
 };
 
@@ -39,6 +48,10 @@ pub enum AppEvent {
     Error(String),
     /// Monitor (Wayland output name) SCUM is on, reported by KWin.
     GameOutput(String),
+    /// Map key pressed in SCUM: open or close the full map.
+    ToggleMap,
+    /// Escape pressed in SCUM: close the full map.
+    CloseMap,
 }
 
 struct Animation {
@@ -48,7 +61,7 @@ struct Animation {
     duration: Duration,
 }
 
-struct Overlay {
+pub struct Overlay {
     registry_state: RegistryState,
     output_state: OutputState,
     shm: Shm,
@@ -64,6 +77,12 @@ struct Overlay {
     ticks: u32,
     renderer: Renderer,
     config: Config,
+    seat_state: SeatState,
+    pointer: Option<wl_pointer::WlPointer>,
+    cursor_shape: Option<CursorShapeManager>,
+    cursor_device: Option<WpCursorShapeDeviceV1>,
+    full_map: Option<FullMap>,
+    map_sections: HashSet<String>,
 
     game_focused: bool,
     enabled: bool,
@@ -104,6 +123,12 @@ pub fn run(config: Config, events: Channel<AppEvent>) -> Result<()> {
         config_mtime: Config::modified(),
         ticks: 0,
         renderer,
+        seat_state: SeatState::new(&globals, &qh),
+        pointer: None,
+        cursor_shape: CursorShapeManager::bind(&globals, &qh).ok(),
+        cursor_device: None,
+        full_map: None,
+        map_sections: config.map_poi_sections.iter().cloned().collect(),
         view_metres: config.view_metres,
         config,
         game_focused: false,
@@ -180,7 +205,13 @@ impl Overlay {
 
     fn handle(&mut self, event: AppEvent) {
         match event {
-            AppEvent::GameFocused(f) => self.game_focused = f,
+            AppEvent::GameFocused(f) => {
+                self.game_focused = f;
+                // Alt-Tab away from SCUM: the map must not stay over the desktop.
+                if !f {
+                    self.close_map();
+                }
+            }
             AppEvent::Position(p) => {
                 match self.shown {
                     Some(from) if distance(&from, &p) < 30_000.0 => {
@@ -206,6 +237,14 @@ impl Overlay {
                 self.view_metres = (self.view_metres * f).clamp(100.0, 8000.0);
             }
             AppEvent::Error(e) => self.status = Status::Error(e),
+            AppEvent::ToggleMap => {
+                if self.full_map.is_some() {
+                    self.close_map();
+                } else {
+                    self.open_map();
+                }
+            }
+            AppEvent::CloseMap => self.close_map(),
             AppEvent::GameOutput(name) => {
                 // A fixed monitor in the config wins; otherwise follow SCUM.
                 if self.config.output.is_empty() && !name.is_empty() && name != self.layer_output {
@@ -217,6 +256,20 @@ impl Overlay {
         }
         self.dirty = true;
         self.draw();
+    }
+
+    fn open_map(&mut self) {
+        let name = if self.config.output.is_empty() { self.layer_output.clone() } else { self.config.output.clone() };
+        let os = &self.output_state;
+        let output = os.outputs().find(|o| !name.is_empty() && os.info(o).and_then(|i| i.name).is_some_and(|n| n == name));
+        self.full_map = FullMap::open(&self.compositor, &self.layer_shell, &self.shm, &self.qh, output.as_ref());
+        eprintln!("full map opened");
+    }
+
+    fn close_map(&mut self) {
+        if self.full_map.take().is_some() {
+            eprintln!("full map closed");
+        }
     }
 
     /// Applies a config.toml written by the settings window.
@@ -236,6 +289,10 @@ impl Overlay {
             self.view_metres = new.view_metres;
         }
         self.renderer.set_options(new.size, &new.poi_sections);
+        self.map_sections = new.map_poi_sections.iter().cloned().collect();
+        if let Some(m) = &mut self.full_map {
+            m.dirty = true;
+        }
         eprintln!("config reloaded");
         let output = if new.output.is_empty() { self.layer_output.clone() } else { new.output.clone() };
         self.config = new;
@@ -257,12 +314,18 @@ impl Overlay {
                 self.animation = None;
             }
             self.dirty = true;
+            if let Some(m) = &mut self.full_map {
+                m.dirty = true;
+            }
+        }
+        if let Some(m) = &mut self.full_map {
+            m.draw(&mut self.renderer, self.shown, &self.map_sections);
         }
         self.draw();
     }
 
     fn visible(&self) -> bool {
-        self.enabled && (self.game_focused || self.config.always_visible)
+        self.full_map.is_none() && self.enabled && (self.game_focused || self.config.always_visible)
     }
 
     fn draw(&mut self) {
@@ -335,15 +398,71 @@ impl OutputHandler for Overlay {
 }
 
 impl LayerShellHandler for Overlay {
-    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        if self.full_map.as_ref().is_some_and(|m| m.layer.wl_surface() == layer.wl_surface()) {
+            self.full_map = None;
+            return;
+        }
         self.exit = true;
     }
-    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface, _: LayerSurfaceConfigure, _: u32) {
+    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, configure: LayerSurfaceConfigure, _: u32) {
+        if let Some(m) = self.full_map.as_mut().filter(|m| m.layer.wl_surface() == layer.wl_surface()) {
+            m.configure(configure.new_size.0, configure.new_size.1, self.shown);
+            m.draw(&mut self.renderer, self.shown, &self.map_sections);
+            return;
+        }
         self.configured = true;
         self.dirty = true;
         // The first buffer must be attached for the surface to be mapped at all.
         self.drawn_visible = true;
         self.draw();
+    }
+}
+
+impl SeatHandler for Overlay {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat_state
+    }
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, capability: Capability) {
+        if capability == Capability::Pointer && self.pointer.is_none() {
+            if let Ok(pointer) = self.seat_state.get_pointer(qh, &seat) {
+                self.cursor_device = self.cursor_shape.as_ref().map(|m| m.get_shape_device(&pointer, qh));
+                self.pointer = Some(pointer);
+            }
+        }
+    }
+    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, capability: Capability) {
+        if capability == Capability::Pointer {
+            if let Some(d) = self.cursor_device.take() {
+                d.destroy();
+            }
+            if let Some(p) = self.pointer.take() {
+                p.release();
+            }
+        }
+    }
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl PointerHandler for Overlay {
+    fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+        let Some(map) = &mut self.full_map else { return };
+        for e in events {
+            if &e.surface != map.layer.wl_surface() {
+                continue;
+            }
+            let shape = match e.kind {
+                PointerEventKind::Enter { serial } | PointerEventKind::Release { serial, .. } => Some((serial, Shape::Grab)),
+                PointerEventKind::Press { serial, button: 0x110, .. } => Some((serial, Shape::Grabbing)),
+                _ => None,
+            };
+            if let (Some((serial, shape)), Some(d)) = (shape, &self.cursor_device) {
+                d.set_shape(serial, shape);
+            }
+        }
+        // Drawn on the next tick, so a fast drag does not queue up a frame per motion event.
+        map.pointer_events(events, self.shown);
     }
 }
 
@@ -359,7 +478,7 @@ impl ProvidesRegistryState for Overlay {
     fn registry(&mut self) -> &mut RegistryState {
         &mut self.registry_state
     }
-    registry_handlers![OutputState];
+    registry_handlers![OutputState, SeatState];
 }
 
 smithay_client_toolkit::delegate_dispatch2!(Overlay);

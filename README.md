@@ -52,12 +52,22 @@ Das Protokoll der Steam-Variante liegt in `~/.local/state/scum-minimap/scum-mini
 |---|---|
 | F10 | Minimap ein/aus |
 | Num + / Num − | hinein/heraus zoomen |
+| M | große Karte auf/zu (zusammen mit SCUMs eigener Karte) |
+| Esc | große Karte schließen |
 | T | Chat geöffnet: Position pausiert bis Enter oder Esc |
+
+## Große Karte
+
+M öffnet über SCUMs Karte eine eigene Vollbild-Karte mit allen POIs und deiner Position.
+Mausrad zoomt zur Mausposition, mit gedrückter linker Taste verschiebst du die Karte,
+ein Rechtsklick springt zurück zu dir. M oder Esc schließen sie wieder; die Minimap ist
+so lange ausgeblendet. Welche Markierungen auf Minimap und großer Karte erscheinen,
+stellst du im Einstellungsfenster unter **Markierungen** ein.
 
 ## Einstellungen
 
 Im Startmenü unter **SCUM MiniMap Einstellungen** oder mit `scum-minimap settings`.
-Dort lassen sich Monitor, Ecke, Größe, Ausschnitt, Deckkraft und Tasten einstellen.
+Dort lassen sich Monitor, Ecke, Größe, Ausschnitt, Deckkraft, Tasten und Markierungen einstellen.
 Eine laufende Minimap übernimmt die Anzeige-Einstellungen sofort; geänderte Tasten
 gelten nach dem nächsten Start.
 
@@ -73,7 +83,9 @@ Alles landet in `~/.config/scum-minimap/config.toml` (wird beim ersten Start ang
 | `view_metres` | sichtbarer Kartenausschnitt in Metern |
 | `rotate` | `true`: Karte dreht sich mit der Blickrichtung |
 | `opacity` | Deckkraft 0 bis 1 |
-| `poi_sections` | angezeigte POI-Gruppen |
+| `poi_sections` | POI-Gruppen auf der Minimap |
+| `map_key` | Taste für die große Karte (SCUMs Kartentaste, Standard `KEY_M`) |
+| `map_poi_sections` | POI-Gruppen auf der großen Karte |
 | `always_visible` | auch zeigen, wenn SCUM nicht im Vordergrund ist |
 
 ## Fehlersuche

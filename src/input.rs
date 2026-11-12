@@ -137,6 +137,7 @@ pub fn start_keyboard_watch(config: &Config, shared: &Shared, tx: Sender<AppEven
     let toggle = optional_key(&config.toggle_key)?;
     let zoom_in = optional_key(&config.zoom_in_key)?;
     let zoom_out = optional_key(&config.zoom_out_key)?;
+    let map = optional_key(&config.map_key)?;
     let chat_open: Vec<KeyCode> = config.chat_keys.iter().map(|k| key(k)).collect::<Result<_>>()?;
     let mut count = 0;
     for (path, mut device) in evdev::enumerate() {
@@ -178,6 +179,10 @@ pub fn start_keyboard_watch(config: &Config, shared: &Shared, tx: Sender<AppEven
                         let now = !enabled.load(Ordering::SeqCst);
                         enabled.store(now, Ordering::SeqCst);
                         let _ = tx.send(AppEvent::Toggle);
+                    } else if Some(k) == map {
+                        let _ = tx.send(AppEvent::ToggleMap);
+                    } else if k == KeyCode::KEY_ESC {
+                        let _ = tx.send(AppEvent::CloseMap);
                     } else if Some(k) == zoom_in {
                         let _ = tx.send(AppEvent::Zoom(1));
                     } else if Some(k) == zoom_out {
