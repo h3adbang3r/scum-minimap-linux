@@ -1,0 +1,80 @@
+# SCUM MiniMap für Linux
+
+Native Minimap für [SCUM](https://store.steampowered.com/app/513710/SCUM/) unter Linux,
+geschrieben in Rust. Gedacht für **KDE Plasma unter Wayland** (CachyOS, Arch).
+Inspiriert von [Mike-Rafone-SCUM/MiniMap](https://github.com/Mike-Rafone-SCUM/MiniMap)
+für Windows; Karte, POIs und Schrift stammen beim Bauen aus diesem Projekt.
+
+## Wie es funktioniert
+
+| Aufgabe | Lösung |
+|---|---|
+| Overlay über dem Spiel | Layer-Shell-Fenster auf der Ebene *overlay*: liegt auch über Vollbild-Spielen und lässt alle Klicks durch |
+| Position | SCUMs **Copy Location** schreibt `{X=… Y=… Z=…\|P=… Y=… R=…}` in die Zwischenablage, die Minimap liest sie |
+| Copy-Taste drücken | virtuelle Tastatur über `/dev/uinput`, nur solange SCUM aktiv ist |
+| Ist SCUM aktiv? | kleines KWin-Skript meldet das aktive Fenster über D-Bus |
+| Hotkeys, Chat-Pause | liest die Tastaturen über evdev (Gruppe `input`) |
+
+## Installation (Arch / CachyOS)
+
+```bash
+git clone https://github.com/h3adbang3r/scum-minimap-linux.git
+cd scum-minimap-linux/packaging/arch
+makepkg -si
+sudo usermod -aG input $USER     # für Hotkeys und Chat-Pause, danach neu anmelden
+scum-minimap doctor
+```
+
+## Einrichtung
+
+1. In SCUM unter *Steuerung* **Copy Location** auf **F11** legen.
+2. In Steam: **SCUM → Eigenschaften → Allgemein → Startoptionen**:
+   ```
+   scum-minimap launch %command%
+   ```
+   Die Minimap startet mit dem Spiel und beendet sich mit ihm.
+   Andere Optionen bleiben möglich, z. B. `gamemoderun scum-minimap launch %command%`.
+3. Fertig. Die Minimap erscheint oben rechts, sobald SCUM im Vordergrund ist.
+
+Ohne Steam-Option geht auch `scum-minimap` in einem Terminal (Ausgaben mit `--verbose`).
+Das Protokoll der Steam-Variante liegt in `~/.local/state/scum-minimap/scum-minimap.log`.
+
+## Tasten (Standard)
+
+| Taste | Funktion |
+|---|---|
+| F10 | Minimap ein/aus |
+| Num + / Num − | hinein/heraus zoomen |
+| T | Chat geöffnet: Position pausiert bis Enter oder Esc |
+
+## Einstellungen
+
+`~/.config/scum-minimap/config.toml` wird beim ersten Start angelegt:
+
+| Schlüssel | Bedeutung |
+|---|---|
+| `copy_key` | Taste für Copy Location in SCUM (evdev-Name, z. B. `KEY_F11`) |
+| `press_key` | `false`: Copy-Taste nicht automatisch drücken, nur die Zwischenablage lesen |
+| `interval_ms` | wie oft die Position abgefragt wird |
+| `size`, `corner`, `margin_x`, `margin_y` | Größe und Position (`top-right`, `top-left`, `bottom-right`, `bottom-left`) |
+| `output` | Monitor, z. B. `DP-1` (Namen stehen in der Ausgabe von `scum-minimap --verbose`) |
+| `view_metres` | sichtbarer Kartenausschnitt in Metern |
+| `rotate` | `true`: Karte dreht sich mit der Blickrichtung |
+| `opacity` | Deckkraft 0 bis 1 |
+| `poi_sections` | angezeigte POI-Gruppen |
+| `always_visible` | auch zeigen, wenn SCUM nicht im Vordergrund ist |
+
+## Fehlersuche
+
+- `scum-minimap doctor` zeigt fehlende Rechte und Daten.
+- `scum-minimap clipboard` zeigt, was gerade in der Zwischenablage steht. Nach F11 im Spiel
+  muss dort eine Position stehen.
+- Bleibt die Minimap unsichtbar: `scum-minimap --verbose` starten, SCUM anklicken und
+  nachsehen, welche `class` als aktives Fenster gemeldet wird. Diese bei Bedarf in
+  `game_classes` eintragen.
+
+## Lizenz
+
+Code: MIT. Karte und POIs stammen aus dem Original-Projekt bzw. von scum-map.com und
+anderen Quellen (siehe deren `ATTRIBUTION.md`) und werden nicht in diesem Repo
+verteilt. SCUM ist eine Marke von Gamepires/Jagex.

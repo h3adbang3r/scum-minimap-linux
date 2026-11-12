@@ -1,0 +1,101 @@
+//! User configuration in `~/.config/scum-minimap/config.toml`.
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Config {
+    /// Key bound to "Copy Location" in SCUM (evdev name, e.g. KEY_F11).
+    pub copy_key: String,
+    /// Press the copy key automatically via uinput (false: press it yourself in SCUM).
+    pub press_key: bool,
+    /// How often the position is requested while SCUM is focused.
+    pub interval_ms: u64,
+    /// Toggle the minimap on/off (empty = no hotkey).
+    pub toggle_key: String,
+    pub zoom_in_key: String,
+    pub zoom_out_key: String,
+    /// Keys that open SCUM's chat; requests pause until Enter/Escape.
+    pub chat_keys: Vec<String>,
+    /// Visible map width in metres.
+    pub view_metres: f64,
+    /// Minimap diameter in pixels.
+    pub size: u32,
+    /// Screen corner: top-left, top-right, bottom-left, bottom-right.
+    pub corner: String,
+    pub margin_x: i32,
+    pub margin_y: i32,
+    /// Wayland output name (e.g. DP-1); empty = compositor's choice.
+    pub output: String,
+    /// Overall opacity 0..1.
+    pub opacity: f32,
+    /// Rotate the map with the view direction instead of north-up.
+    pub rotate: bool,
+    /// Show the minimap even when SCUM is not focused.
+    pub always_visible: bool,
+    /// Window classes treated as SCUM (KWin resourceClass, lower case).
+    pub game_classes: Vec<String>,
+    /// POI sections drawn on the minimap.
+    pub poi_sections: Vec<String>,
+    /// Directory with map-tiles.bin, scummap.bin and fonts.
+    pub data_dir: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            copy_key: "KEY_F11".into(),
+            press_key: true,
+            interval_ms: 1000,
+            toggle_key: "KEY_F10".into(),
+            zoom_in_key: "KEY_KPPLUS".into(),
+            zoom_out_key: "KEY_KPMINUS".into(),
+            chat_keys: vec!["KEY_T".into()],
+            view_metres: 600.0,
+            size: 260,
+            corner: "top-right".into(),
+            margin_x: 24,
+            margin_y: 24,
+            output: String::new(),
+            opacity: 0.92,
+            rotate: false,
+            always_visible: false,
+            game_classes: vec!["steam_app_513710".into(), "scum-win64-shipping.exe".into(), "scum.exe".into()],
+            poi_sections: ["Points of interest", "Outposts", "Bunkers", "Quests"].map(String::from).to_vec(),
+            data_dir: String::new(),
+        }
+    }
+}
+
+impl Config {
+    pub fn path() -> PathBuf {
+        dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("scum-minimap/config.toml")
+    }
+
+    /// Loads the config, writing the defaults on first start.
+    pub fn load() -> Result<Config> {
+        let path = Self::path();
+        if !path.exists() {
+            let config = Config::default();
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(&path, toml::to_string_pretty(&config)?)?;
+            return Ok(config);
+        }
+        let text = std::fs::read_to_string(&path)?;
+        toml::from_str(&text).with_context(|| format!("invalid config {}", path.display()))
+    }
+
+    pub fn data_dir(&self) -> PathBuf {
+        if !self.data_dir.is_empty() {
+            return PathBuf::from(&self.data_dir);
+        }
+        if let Ok(dir) = std::env::var("SCUM_MINIMAP_DATA") {
+            return PathBuf::from(dir);
+        }
+        PathBuf::from("/usr/share/scum-minimap")
+    }
+}

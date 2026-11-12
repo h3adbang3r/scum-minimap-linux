@@ -1,0 +1,57 @@
+# Maintainer: Sven (h3adbang3r)
+pkgname=scum-minimap
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Native SCUM minimap overlay for Linux (KDE Plasma / Wayland)'
+arch=(x86_64)
+url='https://github.com/h3adbang3r/scum-minimap-linux'
+license=(MIT)
+depends=(gcc-libs glibc fontconfig)
+makedepends=(cargo git)
+optdepends=('ttf-dejavu: fallback font')
+install=scum-minimap.install
+# Map tiles, POIs and fonts come from the original Windows MiniMap at a fixed commit.
+_datacommit=8f3ac6bb8085d2794449967e295eff7226a823aa
+source=("$pkgname::git+https://github.com/h3adbang3r/scum-minimap-linux.git#branch=main"
+        "minimap-data-$_datacommit.tar.gz::https://github.com/Mike-Rafone-SCUM/MiniMap/archive/$_datacommit.tar.gz")
+sha256sums=('SKIP'
+            'SKIP')
+
+pkgver() {
+  cd "$pkgname"
+  printf '%s.r%s.%s' "$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" \
+    "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo test --frozen --release
+}
+
+package() {
+  cd "$pkgname"
+  install -Dm755 target/release/scum-minimap "$pkgdir/usr/bin/scum-minimap"
+  install -Dm644 packaging/70-scum-minimap-uinput.rules "$pkgdir/usr/lib/udev/rules.d/70-scum-minimap-uinput.rules"
+  install -Dm644 packaging/scum-minimap-uinput.conf "$pkgdir/usr/lib/modules-load.d/scum-minimap.conf"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+
+  local data="$srcdir/MiniMap-$_datacommit/resources"
+  install -Dm644 "$data/map-tiles.bin" "$pkgdir/usr/share/scum-minimap/map-tiles.bin"
+  install -Dm644 "$data/scummap.bin" "$pkgdir/usr/share/scum-minimap/scummap.bin"
+  install -Dm644 -t "$pkgdir/usr/share/scum-minimap/fonts" "$data"/fonts/*.ttf
+  install -Dm644 "$data/fonts/OFL.txt" "$pkgdir/usr/share/licenses/$pkgname/Barlow-OFL.txt"
+}

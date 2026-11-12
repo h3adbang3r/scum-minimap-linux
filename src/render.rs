@@ -1,0 +1,288 @@
+//! Software rendering of the compact minimap into a tiny-skia pixmap.
+
+use crate::data::{sector, Pois, Position, Tiles, MAP_METRES, TILE};
+use anyhow::{Context, Result};
+use std::collections::HashSet;
+use std::path::Path;
+use tiny_skia::{
+    Color, FillRule, FilterQuality, Mask, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform,
+};
+
+pub const STATUS_HEIGHT: u32 = 46;
+const GAP: u32 = 6;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Status {
+    /// SCUM not seen yet / no position received.
+    Waiting,
+    Tracking,
+    ChatPaused,
+    Error(String),
+}
+
+pub struct Frame<'a> {
+    pub position: Option<Position>,
+    pub status: &'a Status,
+    pub view_metres: f64,
+    pub rotate: bool,
+}
+
+pub struct Renderer {
+    pub tiles: Tiles,
+    pub pois: Pois,
+    font: fontdue::Font,
+    sections: HashSet<String>,
+    pub size: u32,
+}
+
+impl Renderer {
+    pub fn new(data: &Path, size: u32, sections: &[String]) -> Result<Renderer> {
+        let tiles = Tiles::open(&data.join("map-tiles.bin"))?;
+        let pois = Pois::load(&data.join("scummap.bin"))?;
+        let font = load_font(data)?;
+        Ok(Renderer { tiles, pois, font, sections: sections.iter().cloned().collect(), size: size.max(120) })
+    }
+
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.size, self.size + GAP + STATUS_HEIGHT)
+    }
+
+    pub fn draw(&mut self, frame: &Frame) -> Pixmap {
+        let (w, h) = self.dimensions();
+        let mut pm = Pixmap::new(w, h).expect("pixmap");
+        let size = self.size as f32;
+        let (cx, cy, radius) = (size / 2.0, size / 2.0, size / 2.0 - 2.0);
+
+        let mut mask = Mask::new(w, h).expect("mask");
+        let circle = PathBuilder::from_circle(cx, cy, radius).expect("circle");
+        mask.fill_path(&circle, FillRule::Winding, true, Transform::identity());
+
+        // Background disc (water colour) so missing tiles are not transparent.
+        pm.fill_path(&circle, &paint(Color::from_rgba8(14, 22, 28, 235)), FillRule::Winding, Transform::identity(), None);
+
+        if let Some(pos) = frame.position {
+            let (mx, my) = pos.map_point();
+            let (hx, hy) = pos.heading();
+            let heading_deg = hy.atan2(hx).to_degrees() as f32;
+            let rotation = if frame.rotate { -90.0 - heading_deg } else { 0.0 };
+            let px_per_map = MAP_METRES / frame.view_metres * size as f64;
+            self.draw_tiles(&mut pm, &mask, mx, my, px_per_map, rotation, cx, cy);
+            self.draw_pois(&mut pm, &mask, mx, my, px_per_map, rotation, cx, cy);
+            draw_player(&mut pm, cx, cy, if frame.rotate { -90.0 } else { heading_deg });
+            if frame.rotate {
+                self.draw_north(&mut pm, rotation, cx, cy, radius);
+            }
+        }
+
+        // Ring.
+        let mut stroke = Stroke::default();
+        stroke.width = 2.0;
+        pm.stroke_path(&circle, &paint(Color::from_rgba8(255, 181, 71, 220)), &stroke, Transform::identity(), None);
+
+        self.draw_status(&mut pm, frame);
+        pm
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_tiles(&mut self, pm: &mut Pixmap, mask: &Mask, mx: f64, my: f64, px_per_map: f64, rotation: f32, cx: f32, cy: f32) {
+        let level = self.tiles.level_for(px_per_map);
+        let (lw, lh) = (self.tiles.levels[level].width as f64, self.tiles.levels[level].height as f64);
+        let (cols, rows) = (self.tiles.levels[level].columns, self.tiles.levels[level].rows);
+        let scale = px_per_map / lw; // screen px per level px
+        let (lcx, lcy) = (mx * lw, my * lh);
+        let half = (self.size as f64 / 2.0) / scale + 2.0;
+        let t = TILE as f64;
+        let c0 = ((lcx - half) / t).floor().max(0.0) as u32;
+        let r0 = ((lcy - half) / t).floor().max(0.0) as u32;
+        let c1 = (((lcx + half) / t).floor() as i64).clamp(-1, cols as i64 - 1);
+        let r1 = (((lcy + half) / t).floor() as i64).clamp(-1, rows as i64 - 1);
+        let ppaint = PixmapPaint { quality: FilterQuality::Bilinear, ..PixmapPaint::default() };
+        for row in r0 as i64..=r1 {
+            for col in c0 as i64..=c1 {
+                let (col, row) = (col as u32, row as u32);
+                let Some(tile) = self.tiles.tile(level, col, row) else { continue };
+                let tf = Transform::from_translate(cx, cy)
+                    .pre_rotate(rotation)
+                    .pre_scale(scale as f32, scale as f32)
+                    .pre_translate((col as f64 * t - lcx) as f32, (row as f64 * t - lcy) as f32);
+                pm.draw_pixmap(0, 0, tile.as_ref(), &ppaint, tf, Some(mask));
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_pois(&self, pm: &mut Pixmap, mask: &Mask, mx: f64, my: f64, px_per_map: f64, rotation: f32, cx: f32, cy: f32) {
+        let tf = Transform::from_translate(cx, cy).pre_rotate(rotation);
+        let reach = (self.size as f64 / 2.0) / px_per_map;
+        let mut labels = Vec::new();
+        for m in &self.pois.markers {
+            let (dx, dy) = (m.x as f64 - mx, m.y as f64 - my);
+            if dx.abs() > reach || dy.abs() > reach {
+                continue;
+            }
+            let Some(cat) = self.pois.categories.get(&m.category) else { continue };
+            if !self.sections.contains(&cat.section) {
+                continue;
+            }
+            let mut p = tiny_skia::Point::from_xy((dx * px_per_map) as f32, (dy * px_per_map) as f32);
+            tf.map_point(&mut p);
+            let c = cat.color;
+            let color = Color::from_rgba8((c >> 16) as u8, (c >> 8) as u8, c as u8, 255);
+            if let Some(dot) = PathBuilder::from_circle(p.x, p.y, 4.0) {
+                pm.fill_path(&dot, &paint(color), FillRule::Winding, Transform::identity(), Some(mask));
+                let mut s = Stroke::default();
+                s.width = 1.2;
+                pm.stroke_path(&dot, &paint(Color::from_rgba8(10, 12, 14, 220)), &s, Transform::identity(), Some(mask));
+            }
+            if matches!(m.category, 26 | 27 | 80) {
+                if let Some(t) = &m.title {
+                    labels.push((p, t.clone()));
+                }
+            }
+        }
+        for (p, text) in labels {
+            let width = self.text_width(&text, 13.0);
+            self.draw_text(pm, &text, p.x - width / 2.0, p.y - 8.0, 13.0, [240, 240, 235], Some(mask));
+        }
+    }
+
+    fn draw_north(&self, pm: &mut Pixmap, rotation: f32, cx: f32, cy: f32, radius: f32) {
+        let mut p = tiny_skia::Point::from_xy(0.0, -(radius - 12.0));
+        Transform::from_rotate(rotation).map_point(&mut p);
+        if let Some(c) = PathBuilder::from_circle(cx + p.x, cy + p.y, 9.0) {
+            pm.fill_path(&c, &paint(Color::from_rgba8(10, 12, 14, 220)), FillRule::Winding, Transform::identity(), None);
+        }
+        let w = self.text_width("N", 12.0);
+        self.draw_text(pm, "N", cx + p.x - w / 2.0, cy + p.y + 4.5, 12.0, [255, 255, 255], None);
+    }
+
+    fn draw_status(&self, pm: &mut Pixmap, frame: &Frame) {
+        let top = (self.size + GAP) as f32;
+        let rect = Rect::from_xywh(0.0, top, self.size as f32, STATUS_HEIGHT as f32).unwrap();
+        pm.fill_rect(rect, &paint(Color::from_rgba8(21, 26, 31, 230)), Transform::identity(), None);
+        let accent = Rect::from_xywh(0.0, top, 3.0, STATUS_HEIGHT as f32).unwrap();
+        pm.fill_rect(accent, &paint(Color::from_rgba8(255, 181, 71, 255)), Transform::identity(), None);
+        let (line1, line2) = match (frame.status, frame.position) {
+            (Status::Error(e), _) => ("Fehler".to_string(), e.clone()),
+            (Status::ChatPaused, _) => ("Chat aktiv".to_string(), "Position pausiert (Enter/Esc)".to_string()),
+            (_, Some(p)) => {
+                let (mx, my) = p.map_point();
+                let place = self.pois.settlement_at(mx, my).map(|s| s.name.clone()).unwrap_or_else(|| "Wildnis".into());
+                (format!("{}  ·  {}", sector(mx, my), place), format!("X {:.0}  Y {:.0}", p.x / 100.0, p.y / 100.0))
+            }
+            (_, None) => ("Warte auf Position…".to_string(), "Copy Location in SCUM belegen".to_string()),
+        };
+        self.draw_text(pm, &line1, 12.0, top + 19.0, 16.0, [233, 238, 242], None);
+        self.draw_text(pm, &line2, 12.0, top + 38.0, 13.0, [150, 160, 170], None);
+    }
+
+    fn text_width(&self, text: &str, px: f32) -> f32 {
+        text.chars().map(|c| self.font.metrics(c, px).advance_width).sum()
+    }
+
+    /// Draws text with a dark outline; `y` is the baseline.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_text(&self, pm: &mut Pixmap, text: &str, x: f32, y: f32, px: f32, rgb: [u8; 3], mask: Option<&Mask>) {
+        for (dx, dy, color) in [(-1.0, 0.0, [0, 0, 0]), (1.0, 0.0, [0, 0, 0]), (0.0, -1.0, [0, 0, 0]), (0.0, 1.0, [0, 0, 0]), (0.0, 0.0, rgb)] {
+            let mut pen = x + dx;
+            for ch in text.chars() {
+                let (m, bitmap) = self.font.rasterize(ch, px);
+                let gx = (pen + m.xmin as f32).round() as i32;
+                let gy = (y + dy - m.height as f32 - m.ymin as f32).round() as i32;
+                blend_glyph(pm, &bitmap, m.width, m.height, gx, gy, color, mask);
+                pen += m.advance_width;
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blend_glyph(pm: &mut Pixmap, coverage: &[u8], gw: usize, gh: usize, gx: i32, gy: i32, rgb: [u8; 3], mask: Option<&Mask>) {
+    let (w, h) = (pm.width() as i32, pm.height() as i32);
+    let data = pm.data_mut();
+    for row in 0..gh as i32 {
+        for col in 0..gw as i32 {
+            let (x, y) = (gx + col, gy + row);
+            if x < 0 || y < 0 || x >= w || y >= h {
+                continue;
+            }
+            let mut a = coverage[(row * gw as i32 + col) as usize] as u32;
+            if let Some(m) = mask {
+                a = a * m.data()[(y * w + x) as usize] as u32 / 255;
+            }
+            if a == 0 {
+                continue;
+            }
+            let i = ((y * w + x) * 4) as usize;
+            // Premultiplied source-over.
+            for c in 0..3 {
+                let src = rgb[c] as u32 * a / 255;
+                data[i + c] = (src + data[i + c] as u32 * (255 - a) / 255) as u8;
+            }
+            data[i + 3] = (a + data[i + 3] as u32 * (255 - a) / 255) as u8;
+        }
+    }
+}
+
+fn draw_player(pm: &mut Pixmap, cx: f32, cy: f32, heading_deg: f32) {
+    let tf = Transform::from_translate(cx, cy).pre_rotate(heading_deg);
+    // View cone.
+    let mut pb = PathBuilder::new();
+    pb.move_to(0.0, 0.0);
+    pb.line_to(46.0, -24.0);
+    pb.quad_to(54.0, 0.0, 46.0, 24.0);
+    pb.close();
+    if let Some(p) = pb.finish() {
+        pm.fill_path(&p, &paint(Color::from_rgba8(255, 181, 71, 70)), FillRule::Winding, tf, None);
+    }
+    // Arrow.
+    let mut pb = PathBuilder::new();
+    pb.move_to(11.0, 0.0);
+    pb.line_to(-7.0, -7.5);
+    pb.line_to(-3.0, 0.0);
+    pb.line_to(-7.0, 7.5);
+    pb.close();
+    if let Some(p) = pb.finish() {
+        pm.fill_path(&p, &paint(Color::from_rgba8(255, 181, 71, 255)), FillRule::Winding, tf, None);
+        let mut s = Stroke::default();
+        s.width = 1.5;
+        pm.stroke_path(&p, &paint(Color::from_rgba8(10, 12, 14, 255)), &s, tf, None);
+    }
+}
+
+fn paint(color: Color) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color(color);
+    p.anti_alias = true;
+    p
+}
+
+fn load_font(data: &Path) -> Result<fontdue::Font> {
+    let mut candidates = vec![
+        data.join("fonts/BarlowSemiCondensed-SemiBold.ttf"),
+        data.join("fonts/BarlowSemiCondensed-Regular.ttf"),
+    ];
+    if let Ok(out) = std::process::Command::new("fc-match").args(["-f", "%{file}", "sans:bold"]).output() {
+        candidates.push(String::from_utf8_lossy(&out.stdout).trim().into());
+    }
+    candidates.push("/usr/share/fonts/TTF/DejaVuSans-Bold.ttf".into());
+    for path in candidates {
+        if let Ok(bytes) = std::fs::read(&path) {
+            if let Ok(font) = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()) {
+                return Ok(font);
+            }
+        }
+    }
+    None.context("no usable font found (install ttf-dejavu)")
+}
+
+/// Converts a premultiplied RGBA pixmap to Wayland ARGB8888 (little endian BGRA) with extra opacity.
+pub fn to_argb8888(pm: &Pixmap, out: &mut [u8], opacity: f32) {
+    let o = (opacity.clamp(0.0, 1.0) * 255.0) as u32;
+    for (src, dst) in pm.data().chunks_exact(4).zip(out.chunks_exact_mut(4)) {
+        dst[0] = (src[2] as u32 * o / 255) as u8;
+        dst[1] = (src[1] as u32 * o / 255) as u8;
+        dst[2] = (src[0] as u32 * o / 255) as u8;
+        dst[3] = (src[3] as u32 * o / 255) as u8;
+    }
+}

@@ -1,0 +1,11 @@
+post_install() {
+  modprobe uinput 2>/dev/null || true
+  udevadm control --reload 2>/dev/null || true
+  udevadm trigger --subsystem-match=misc --sysname-match=uinput 2>/dev/null || true
+  echo ">> Für Hotkeys und Chat-Pause: sudo usermod -aG input \$USER (danach neu anmelden)"
+  echo ">> Steam-Startoption für SCUM: scum-minimap launch %command%"
+  echo ">> Prüfen: scum-minimap doctor"
+}
+post_upgrade() {
+  post_install
+}
