@@ -1,6 +1,6 @@
 # Maintainer: Sven (h3adbang3r)
 pkgname=scum-minimap
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Native SCUM minimap overlay for Linux (KDE Plasma / Wayland)'
 arch=(x86_64)
@@ -12,18 +12,14 @@ optdepends=('ttf-dejavu: fallback font')
 install=scum-minimap.install
 # Map tiles, POIs and fonts come from the original Windows MiniMap at a fixed commit.
 _datacommit=8f3ac6bb8085d2794449967e295eff7226a823aa
+# makepkg would rewrite pkgver in this file if it had a pkgver() function, which
+# blocks the next git pull, so the version is fixed and raised by hand.
 # Builds the committed state of the checkout this PKGBUILD lives in, so no
 # second GitHub login is needed for the private repo.
 source=("$pkgname::git+file://$(cd "$startdir/../.." && pwd)"
         "minimap-data-$_datacommit.tar.gz::https://github.com/Mike-Rafone-SCUM/MiniMap/archive/$_datacommit.tar.gz")
 sha256sums=('SKIP'
             'SKIP')
-
-pkgver() {
-  cd "$pkgname"
-  printf '%s.r%s.%s' "$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" \
-    "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
-}
 
 prepare() {
   cd "$pkgname"
