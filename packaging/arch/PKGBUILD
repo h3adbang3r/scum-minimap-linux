@@ -14,7 +14,7 @@ install=scum-minimap.install
 _datacommit=8f3ac6bb8085d2794449967e295eff7226a823aa
 # Builds the committed state of the checkout this PKGBUILD lives in, so no
 # second GitHub login is needed for the private repo.
-source=("$pkgname::git+file://$startdir/../.."
+source=("$pkgname::git+file://$(cd "$startdir/../.." && pwd)"
         "minimap-data-$_datacommit.tar.gz::https://github.com/Mike-Rafone-SCUM/MiniMap/archive/$_datacommit.tar.gz")
 sha256sums=('SKIP'
             'SKIP')
