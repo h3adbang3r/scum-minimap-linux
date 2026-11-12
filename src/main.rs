@@ -150,6 +150,13 @@ fn doctor() -> Result<()> {
         Ok(k) => println!("[OK  ] Copy-Taste {k:?}"),
         Err(e) => println!("[FEHLT] {e}"),
     }
+    match scum_window_mode() {
+        Some((path, mode)) => {
+            let name = match mode.as_str() { "0" => "Vollbild", "1" => "Randloses Fenster", "2" => "Fenster", _ => "unbekannt" };
+            println!("[INFO] SCUM-Anzeigemodus: {name} ({})", path.display());
+        }
+        None => println!("[INFO] SCUM-Einstellungen nicht gefunden (SCUM einmal starten)"),
+    }
     if !uinput {
         println!("\n  uinput: Paket neu installieren (udev-Regel) oder: sudo modprobe uinput");
     }
@@ -157,6 +164,33 @@ fn doctor() -> Result<()> {
         println!("\n  Tastaturen: sudo usermod -aG input $USER, danach ab- und wieder anmelden");
     }
     Ok(())
+}
+
+/// Reads `FullscreenMode` from SCUM's GameUserSettings.ini in every Steam library's Proton prefix.
+fn scum_window_mode() -> Option<(std::path::PathBuf, String)> {
+    let home = dirs::home_dir()?;
+    let mut libraries = vec![home.join(".local/share/Steam"), home.join(".steam/steam")];
+    for root in libraries.clone() {
+        if let Ok(vdf) = std::fs::read_to_string(root.join("steamapps/libraryfolders.vdf")) {
+            for line in vdf.lines() {
+                let parts: Vec<&str> = line.split('"').collect();
+                if parts.len() >= 4 && parts[1] == "path" {
+                    libraries.push(parts[3].replace("\\\\", "/").into());
+                }
+            }
+        }
+    }
+    let local = "steamapps/compatdata/513710/pfx/drive_c/users/steamuser/AppData/Local/SCUM/Saved/Config";
+    for lib in libraries {
+        for flavour in ["WindowsNoEditor", "Windows"] {
+            let path = lib.join(local).join(flavour).join("GameUserSettings.ini");
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                let mode = text.lines().find_map(|l| l.trim().strip_prefix("FullscreenMode=")).map(str::trim)?.to_string();
+                return Some((path, mode));
+            }
+        }
+    }
+    None
 }
 
 /// `render-test <copy-location-text> <out.png> [view_metres] [rotate]`
