@@ -6,7 +6,7 @@ pkgdesc='Native SCUM minimap overlay for Linux (KDE Plasma / Wayland)'
 arch=(x86_64)
 url='https://github.com/h3adbang3r/scum-minimap-linux'
 license=(MIT)
-depends=(gcc-libs glibc fontconfig)
+depends=(gcc-libs glibc fontconfig wayland libxkbcommon libglvnd)
 makedepends=(cargo git)
 optdepends=('ttf-dejavu: fallback font')
 install=scum-minimap.install
@@ -48,6 +48,7 @@ package() {
   install -Dm755 target/release/scum-minimap "$pkgdir/usr/bin/scum-minimap"
   install -Dm644 packaging/70-scum-minimap-uinput.rules "$pkgdir/usr/lib/udev/rules.d/70-scum-minimap-uinput.rules"
   install -Dm644 packaging/scum-minimap-uinput.conf "$pkgdir/usr/lib/modules-load.d/scum-minimap.conf"
+  install -Dm644 packaging/scum-minimap-settings.desktop "$pkgdir/usr/share/applications/scum-minimap-settings.desktop"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 

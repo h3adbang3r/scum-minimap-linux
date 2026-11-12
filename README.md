@@ -49,7 +49,12 @@ Das Protokoll der Steam-Variante liegt in `~/.local/state/scum-minimap/scum-mini
 
 ## Einstellungen
 
-`~/.config/scum-minimap/config.toml` wird beim ersten Start angelegt:
+Im Startmenü unter **SCUM MiniMap Einstellungen** oder mit `scum-minimap settings`.
+Dort lassen sich Monitor, Ecke, Größe, Ausschnitt, Deckkraft und Tasten einstellen.
+Eine laufende Minimap übernimmt die Anzeige-Einstellungen sofort; geänderte Tasten
+gelten nach dem nächsten Start.
+
+Alles landet in `~/.config/scum-minimap/config.toml` (wird beim ersten Start angelegt):
 
 | Schlüssel | Bedeutung |
 |---|---|

@@ -2,8 +2,10 @@ mod config;
 mod data;
 mod focus;
 mod input;
+mod outputs;
 mod overlay;
 mod render;
+mod settings;
 
 use anyhow::{Context, Result};
 use std::process::{Command, ExitCode};
@@ -15,6 +17,7 @@ const HELP: &str = "scum-minimap – native SCUM minimap overlay for Linux (KDE 
 Usage:
   scum-minimap [--verbose]        start the overlay
   scum-minimap launch %command%   Steam launch option: starts the overlay with SCUM and stops it afterwards
+  scum-minimap settings           open the settings window
   scum-minimap doctor             check permissions, data and desktop support
   scum-minimap clipboard          show what the clipboard currently holds (debugging)
   scum-minimap render-test POS OUT.png [METRES] [rotate]
@@ -27,6 +30,7 @@ fn main() -> ExitCode {
         None | Some("run") | Some("--verbose") | Some("-v") => run(args.iter().any(|a| a == "--verbose" || a == "-v")),
         Some("launch") => launch(&args[2..]),
         Some("doctor") => doctor(),
+        Some("settings") | Some("config") => settings::run(),
         Some("clipboard") => clipboard(),
         Some("render-test") => render_test(&args[2..]),
         Some("-h") | Some("--help") | Some("help") => {
