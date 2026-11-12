@@ -57,7 +57,7 @@ Das Protokoll der Steam-Variante liegt in `~/.local/state/scum-minimap/scum-mini
 | `press_key` | `false`: Copy-Taste nicht automatisch drücken, nur die Zwischenablage lesen |
 | `interval_ms` | wie oft die Position abgefragt wird |
 | `size`, `corner`, `margin_x`, `margin_y` | Größe und Position (`top-right`, `top-left`, `bottom-right`, `bottom-left`) |
-| `output` | Monitor, z. B. `DP-1` (Namen stehen in der Ausgabe von `scum-minimap --verbose`) |
+| `output` | fester Monitor, z. B. `DP-1` (`kscreen-doctor -o` zeigt die Namen). Leer: die Minimap folgt automatisch dem Monitor, auf dem SCUM läuft |
 | `view_metres` | sichtbarer Kartenausschnitt in Metern |
 | `rotate` | `true`: Karte dreht sich mit der Blickrichtung |
 | `opacity` | Deckkraft 0 bis 1 |

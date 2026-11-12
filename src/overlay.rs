@@ -37,6 +37,8 @@ pub enum AppEvent {
     Toggle,
     Zoom(i32),
     Error(String),
+    /// Monitor (Wayland output name) SCUM is on, reported by KWin.
+    GameOutput(String),
 }
 
 struct Animation {
@@ -52,6 +54,11 @@ struct Overlay {
     shm: Shm,
     pool: SlotPool,
     layer: Option<LayerSurface>,
+    layer_output: String,
+    compositor: CompositorState,
+    layer_shell: LayerShell,
+    region: Region,
+    qh: QueueHandle<Overlay>,
     configured: bool,
     renderer: Renderer,
     config: Config,
@@ -78,39 +85,40 @@ pub fn run(config: Config, events: Channel<AppEvent>) -> Result<()> {
     let shm = Shm::bind(&globals, &qh).context("wl_shm missing")?;
     let (w, h) = renderer.dimensions();
     let pool = SlotPool::new((w * h * 4) as usize, &shm)?;
-    let mut overlay = Overlay::new(RegistryState::new(&globals), OutputState::new(&globals, &qh), shm, pool, renderer, config);
+    // Empty input region: every click goes through to the game.
+    let region = Region::new(&compositor)?;
+    let mut overlay = Overlay {
+        registry_state: RegistryState::new(&globals),
+        output_state: OutputState::new(&globals, &qh),
+        shm,
+        pool,
+        layer: None,
+        layer_output: String::new(),
+        compositor,
+        layer_shell,
+        region,
+        qh: qh.clone(),
+        configured: false,
+        renderer,
+        view_metres: config.view_metres,
+        config,
+        game_focused: false,
+        enabled: true,
+        status: Status::Waiting,
+        shown: None,
+        animation: None,
+        dirty: true,
+        drawn_visible: false,
+        exit: false,
+    };
     // Learn the outputs' names first so the configured monitor can be chosen.
     queue.roundtrip(&mut overlay)?;
     queue.roundtrip(&mut overlay)?;
-
-    let wanted = overlay.config.output.clone();
     let os = &overlay.output_state;
     let names: Vec<String> = os.outputs().filter_map(|o| os.info(&o)?.name).collect();
-    let output = os.outputs().find(|o| !wanted.is_empty() && os.info(o).and_then(|i| i.name).is_some_and(|n| n == wanted));
     eprintln!("outputs: {}", names.join(", "));
-    if !wanted.is_empty() && output.is_none() {
-        eprintln!("output {wanted:?} not found, using the compositor's choice");
-    }
-
-    let surface = compositor.create_surface(&qh);
-    let layer = layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some("scum-minimap"), output.as_ref());
-    let (mx, my) = (overlay.config.margin_x, overlay.config.margin_y);
-    let (anchor, margin) = match overlay.config.corner.as_str() {
-        "top-left" => (Anchor::TOP | Anchor::LEFT, (my, 0, 0, mx)),
-        "bottom-left" => (Anchor::BOTTOM | Anchor::LEFT, (0, 0, my, mx)),
-        "bottom-right" => (Anchor::BOTTOM | Anchor::RIGHT, (0, mx, my, 0)),
-        _ => (Anchor::TOP | Anchor::RIGHT, (my, mx, 0, 0)),
-    };
-    layer.set_anchor(anchor);
-    layer.set_margin(margin.0, margin.1, margin.2, margin.3);
-    layer.set_size(w, h);
-    layer.set_exclusive_zone(-1);
-    layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-    // Empty input region: every click goes through to the game.
-    let region = Region::new(&compositor)?;
-    layer.wl_surface().set_input_region(Some(region.wl_region()));
-    layer.commit();
-    overlay.layer = Some(layer);
+    let wanted = overlay.config.output.clone();
+    overlay.create_layer(&wanted);
 
     let mut event_loop: EventLoop<Overlay> = EventLoop::try_new()?;
     let handle = event_loop.handle();
@@ -131,38 +139,39 @@ pub fn run(config: Config, events: Channel<AppEvent>) -> Result<()> {
     while !overlay.exit {
         event_loop.dispatch(Duration::from_millis(100), &mut overlay)?;
     }
-    drop(region);
     Ok(())
 }
 
 impl Overlay {
-    fn new(
-        registry_state: RegistryState,
-        output_state: OutputState,
-        shm: Shm,
-        pool: SlotPool,
-        renderer: Renderer,
-        config: Config,
-    ) -> Overlay {
-        Overlay {
-            registry_state,
-            output_state,
-            shm,
-            pool,
-            layer: None,
-            configured: false,
-            renderer,
-            view_metres: config.view_metres,
-            config,
-            game_focused: false,
-            enabled: true,
-            status: Status::Waiting,
-            shown: None,
-            animation: None,
-            dirty: true,
-            drawn_visible: false,
-            exit: false,
+    /// (Re)creates the layer surface on the named output ("" = compositor's choice).
+    fn create_layer(&mut self, output_name: &str) {
+        let os = &self.output_state;
+        let output = os.outputs().find(|o| !output_name.is_empty() && os.info(o).and_then(|i| i.name).is_some_and(|n| n == output_name));
+        if !output_name.is_empty() && output.is_none() {
+            eprintln!("output {output_name:?} not found, using the compositor's choice");
         }
+        self.layer = None;
+        self.configured = false;
+        let surface = self.compositor.create_surface(&self.qh);
+        let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("scum-minimap"), output.as_ref());
+        let (w, h) = self.renderer.dimensions();
+        let (mx, my) = (self.config.margin_x, self.config.margin_y);
+        let (anchor, margin) = match self.config.corner.as_str() {
+            "top-left" => (Anchor::TOP | Anchor::LEFT, (my, 0, 0, mx)),
+            "bottom-left" => (Anchor::BOTTOM | Anchor::LEFT, (0, 0, my, mx)),
+            "bottom-right" => (Anchor::BOTTOM | Anchor::RIGHT, (0, mx, my, 0)),
+            _ => (Anchor::TOP | Anchor::RIGHT, (my, mx, 0, 0)),
+        };
+        layer.set_anchor(anchor);
+        layer.set_margin(margin.0, margin.1, margin.2, margin.3);
+        layer.set_size(w, h);
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        layer.wl_surface().set_input_region(Some(self.region.wl_region()));
+        layer.commit();
+        self.layer = Some(layer);
+        self.layer_output = if output.is_some() { output_name.to_string() } else { String::new() };
+        self.dirty = true;
     }
 
     fn handle(&mut self, event: AppEvent) {
@@ -193,6 +202,14 @@ impl Overlay {
                 self.view_metres = (self.view_metres * f).clamp(100.0, 8000.0);
             }
             AppEvent::Error(e) => self.status = Status::Error(e),
+            AppEvent::GameOutput(name) => {
+                // A fixed monitor in the config wins; otherwise follow SCUM.
+                if self.config.output.is_empty() && !name.is_empty() && name != self.layer_output {
+                    eprintln!("SCUM is on output {name}, moving the minimap there");
+                    self.create_layer(&name);
+                    return;
+                }
+            }
         }
         self.dirty = true;
         self.draw();

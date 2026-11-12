@@ -20,11 +20,14 @@ struct FocusService {
 
 #[zbus::interface(name = "de.h3adbang3r.ScumMiniMap")]
 impl FocusService {
-    fn focus(&self, class: String, caption: String) {
+    fn focus(&self, class: String, caption: String, output: String) {
         let c = class.to_ascii_lowercase();
         let game = self.classes.iter().any(|g| *g == c);
         if self.verbose {
-            eprintln!("active window: class={class:?} caption={caption:?} game={game}");
+            eprintln!("active window: class={class:?} caption={caption:?} output={output:?} game={game}");
+        }
+        if game && !output.is_empty() {
+            let _ = self.tx.send(AppEvent::GameOutput(output));
         }
         if self.focused.swap(game, Ordering::SeqCst) != game {
             let _ = self.tx.send(AppEvent::GameFocused(game));
