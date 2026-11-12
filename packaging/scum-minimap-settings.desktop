@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=SCUM MiniMap Einstellungen
+Name[en]=SCUM MiniMap Settings
+Comment=Monitor, Position, Größe und Tasten der SCUM-Minimap
+Exec=scum-minimap settings
+Icon=preferences-desktop-display
+Categories=Game;Settings;
+Terminal=false

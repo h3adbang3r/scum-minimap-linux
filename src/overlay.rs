@@ -60,6 +60,8 @@ struct Overlay {
     region: Region,
     qh: QueueHandle<Overlay>,
     configured: bool,
+    config_mtime: Option<std::time::SystemTime>,
+    ticks: u32,
     renderer: Renderer,
     config: Config,
 
@@ -99,6 +101,8 @@ pub fn run(config: Config, events: Channel<AppEvent>) -> Result<()> {
         region,
         qh: qh.clone(),
         configured: false,
+        config_mtime: Config::modified(),
+        ticks: 0,
         renderer,
         view_metres: config.view_metres,
         config,
@@ -215,7 +219,37 @@ impl Overlay {
         self.draw();
     }
 
+    /// Applies a config.toml written by the settings window.
+    fn reload_config(&mut self) {
+        let mtime = Config::modified();
+        if mtime == self.config_mtime {
+            return;
+        }
+        self.config_mtime = mtime;
+        let Ok(new) = Config::load() else { return };
+        let relayout = new.size != self.config.size
+            || new.corner != self.config.corner
+            || new.margin_x != self.config.margin_x
+            || new.margin_y != self.config.margin_y
+            || new.output != self.config.output;
+        if new.view_metres != self.config.view_metres {
+            self.view_metres = new.view_metres;
+        }
+        self.renderer.set_options(new.size, &new.poi_sections);
+        eprintln!("config reloaded");
+        let output = if new.output.is_empty() { self.layer_output.clone() } else { new.output.clone() };
+        self.config = new;
+        if relayout {
+            self.create_layer(&output);
+        }
+        self.dirty = true;
+    }
+
     fn tick(&mut self) {
+        self.ticks = self.ticks.wrapping_add(1);
+        if self.ticks % 30 == 0 {
+            self.reload_config();
+        }
         if let Some(a) = &self.animation {
             let t = (a.start.elapsed().as_secs_f64() / a.duration.as_secs_f64()).min(1.0);
             self.shown = Some(lerp(&a.from, &a.to, t));

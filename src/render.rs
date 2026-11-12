@@ -43,6 +43,11 @@ impl Renderer {
         Ok(Renderer { tiles, pois, font, sections: sections.iter().cloned().collect(), size: size.max(120) })
     }
 
+    pub fn set_options(&mut self, size: u32, sections: &[String]) {
+        self.size = size.max(120);
+        self.sections = sections.iter().cloned().collect();
+    }
+
     pub fn dimensions(&self) -> (u32, u32) {
         (self.size, self.size + GAP + STATUS_HEIGHT)
     }

@@ -99,3 +99,20 @@ impl Config {
         PathBuf::from("/usr/share/scum-minimap")
     }
 }
+
+impl Config {
+    pub fn save(&self) -> Result<()> {
+        let path = Self::path();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, toml::to_string_pretty(self)?)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    pub fn modified() -> Option<std::time::SystemTime> {
+        std::fs::metadata(Self::path()).and_then(|m| m.modified()).ok()
+    }
+}
