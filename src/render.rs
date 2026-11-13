@@ -231,14 +231,19 @@ impl Renderer {
         // Place names are their own layer, independent of the marker filter.
         if view.labels && cam.px_per_map > 1600.0 {
             let px = if cam.px_per_map > 2500.0 { 15.0 } else { 13.0 };
+            let mut labels: Vec<(u8, f32, f32, &str)> = Vec::new();
             for m in self.pois.markers.iter().filter(|m| matches!(m.category, 26 | 27 | 80)) {
-                let Some(title) = &m.title else { continue };
+                let Some(title) = m.title.as_deref() else { continue };
                 let (x, y) = to_screen(m.x as f64, m.y as f64);
-                if x < -100.0 || x > map_w as f32 + 100.0 || y < -20.0 || y > h as f32 + 20.0 {
+                if x < -150.0 || x > map_w as f32 + 150.0 || y < -30.0 || y > h as f32 + 30.0 {
                     continue;
                 }
-                let tw = self.text_width(title, px);
-                self.draw_text(&mut pm, title, x - tw / 2.0, y - 8.0, px, [240, 240, 235], Some(&clip));
+                labels.push((label_rank(m.category, title), x, y, title));
+            }
+            labels.sort_by_key(|l| l.0);
+            let placed = place_labels(&labels, px, |t| self.text_width(t, px));
+            for (x, baseline, title) in placed {
+                self.draw_text(&mut pm, title, x, baseline, px, [240, 240, 235], Some(&clip));
             }
         }
 
@@ -346,6 +351,49 @@ fn blend_glyph(pm: &mut Pixmap, coverage: &[u8], gw: usize, gh: usize, gx: i32, 
     }
 }
 
+/// Draw order of place names: cities, towns, villages, then other named places.
+fn label_rank(category: i32, title: &str) -> u8 {
+    match category {
+        26 if title.contains("City") || title == "Novigrad" => 0,
+        27 => 1,
+        80 => 2,
+        _ => 3,
+    }
+}
+
+/// Greedy label placement: each label (in priority order) takes the first of
+/// above / below / right / left of its marker that overlaps no label placed
+/// before it; labels with no free spot, and repeated names, are left out.
+/// Returns (left x, baseline y, text).
+fn place_labels<'a>(labels: &[(u8, f32, f32, &'a str)], px: f32, width: impl Fn(&str) -> f32) -> Vec<(f32, f32, &'a str)> {
+    let mut boxes: Vec<(f32, f32, f32, f32)> = Vec::new();
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let (pad, height) = (3.0, px * 1.05);
+    for &(_, x, y, title) in labels {
+        if !seen.insert(title) {
+            continue;
+        }
+        let w = width(title);
+        // Top-left corners of the candidate boxes.
+        let candidates = [
+            (x - w / 2.0, y - 8.0 - height),
+            (x - w / 2.0, y + 8.0),
+            (x + 9.0, y - height / 2.0),
+            (x - 9.0 - w, y - height / 2.0),
+        ];
+        let free = candidates.into_iter().find(|&(l, t)| {
+            let (r, b) = (l + w, t + height);
+            boxes.iter().all(|&(bl, bt, br, bb)| r + pad <= bl || l >= br + pad || b + pad <= bt || t >= bb + pad)
+        });
+        if let Some((l, t)) = free {
+            boxes.push((l, t, l + w, t + height));
+            out.push((l, t + px * 0.82, title));
+        }
+    }
+    out
+}
+
 fn draw_player(pm: &mut Pixmap, cx: f32, cy: f32, heading_deg: f32) {
     let tf = Transform::from_translate(cx, cy).pre_rotate(heading_deg);
     // View cone.
@@ -406,5 +454,24 @@ pub fn to_argb8888(pm: &Pixmap, out: &mut [u8], opacity: f32) {
         dst[1] = (src[1] as u32 * o / 255) as u8;
         dst[2] = (src[0] as u32 * o / 255) as u8;
         dst[3] = (src[3] as u32 * o / 255) as u8;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::place_labels;
+
+    #[test]
+    fn labels_never_overlap() {
+        let labels = [(0, 100.0, 100.0, "Big City"), (1, 104.0, 102.0, "Town"), (2, 100.0, 100.0, "Village"), (3, 300.0, 300.0, "Far")];
+        let placed = place_labels(&labels, 15.0, |t| t.len() as f32 * 8.0);
+        let boxes: Vec<_> = placed.iter().map(|&(x, b, t)| (x, b - 15.0, x + t.len() as f32 * 8.0, b)).collect();
+        for (i, a) in boxes.iter().enumerate() {
+            for b in &boxes[i + 1..] {
+                assert!(a.2 <= b.0 || b.2 <= a.0 || a.3 <= b.1 || b.3 <= a.1, "{a:?} overlaps {b:?}");
+            }
+        }
+        assert_eq!(placed[0].2, "Big City");
+        assert!(placed.iter().any(|p| p.2 == "Far"));
     }
 }
