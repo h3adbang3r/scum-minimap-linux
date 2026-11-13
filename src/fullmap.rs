@@ -64,15 +64,19 @@ impl FullMap {
                 None => MapCamera { mx: 0.5, my: 0.5, px_per_map: fit },
             });
         }
+        self.clamp();
         self.dirty = true;
     }
 
+    /// Keeps the map on screen: an axis smaller than the window is centred,
+    /// a larger one may not be dragged past its edge.
     fn clamp(&mut self) {
-        let fit = self.width.min(self.height) as f64 * 0.9;
+        let (w, h) = (self.width as f64, self.height as f64);
+        let fit = w.min(h) * 0.9;
         if let Some(c) = &mut self.cam {
             c.px_per_map = c.px_per_map.clamp(fit, 14481.0 * 2.5);
-            c.mx = c.mx.clamp(0.0, 1.0);
-            c.my = c.my.clamp(0.0, 1.0);
+            c.mx = clamp_axis(c.mx, w / 2.0 / c.px_per_map);
+            c.my = clamp_axis(c.my, h / 2.0 / c.px_per_map);
         }
     }
 
@@ -145,5 +149,23 @@ impl FullMap {
             self.layer.commit();
         }
         self.dirty = false;
+    }
+}
+
+/// `half` is half the window in map units along this axis.
+fn clamp_axis(centre: f64, half: f64) -> f64 {
+    if half >= 0.5 { 0.5 } else { centre.clamp(half, 1.0 - half) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_axis;
+
+    #[test]
+    fn centres_small_axis_and_keeps_edges() {
+        assert_eq!(clamp_axis(0.1, 0.6), 0.5);
+        assert_eq!(clamp_axis(0.1, 0.2), 0.2);
+        assert_eq!(clamp_axis(0.95, 0.2), 0.8);
+        assert_eq!(clamp_axis(0.4, 0.2), 0.4);
     }
 }
