@@ -225,7 +225,26 @@ fn arrow(pm: &mut Pixmap, x: f32, y: f32, s: f32, down: bool, mask: Option<&Mask
     }
 }
 
+/// The hint shown over SCUM's own map (zoomed out below 1.0×); the only clickable area then.
+pub fn scum_hint_rect(w: u32, h: u32) -> Rect {
+    let s = scale(h);
+    let width = (560.0 * s).min(w as f32 - 40.0 * s).max(100.0);
+    Rect::from_xywh(20.0 * s, h as f32 - 72.0 * s, width, 52.0 * s).unwrap()
+}
+
 impl Renderer {
+    /// Transparent frame with only the way back to our map.
+    pub(crate) fn draw_scum_hint(&self, w: u32, h: u32) -> Pixmap {
+        let mut pm = Pixmap::new(w.max(1), h.max(1)).expect("pixmap");
+        let s = scale(h);
+        let r = scum_hint_rect(w, h);
+        card(&mut pm, r, SURFACE, BORDER, 9.0 * s, None);
+        self.draw_text(&mut pm, "SCUM-Karte", r.left() + 16.0 * s, r.top() + 32.0 * s, 17.0 * s, ACCENT, None);
+        let hint = self.text_fit("Klick oder Mausrad hoch: zurück zur MiniMap-Karte", 14.0 * s, r.width() - 130.0 * s);
+        self.draw_text(&mut pm, &hint, r.left() + 112.0 * s, r.top() + 31.0 * s, 14.0 * s, MUTED, None);
+        pm
+    }
+
     fn text_right(&self, pm: &mut Pixmap, text: &str, right: f32, y: f32, px: f32, color: [u8; 3], mask: Option<&Mask>) {
         let w = self.text_width(text, px);
         self.draw_text(pm, text, right - w, y, px, color, mask);

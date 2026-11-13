@@ -268,8 +268,14 @@ impl Renderer {
         let half = (map_w.max(h) as f64) / 2.0 * 1.05;
         self.draw_pois(&mut pm, Some(&clip), half, &|c: &Category| view.shows(c), 0.0, cam.mx, cam.my, cam.px_per_map, 0.0, cx, cy);
         // Place names are their own layer, independent of the marker filter.
-        if view.labels && cam.px_per_map > 1600.0 {
-            let px = if cam.px_per_map > 2500.0 { 15.0 } else { 13.0 };
+        if view.labels {
+            let px = if cam.px_per_map > 2500.0 {
+                15.0
+            } else if cam.px_per_map > 1600.0 {
+                13.0
+            } else {
+                12.0
+            };
             let mut labels: Vec<(u8, f32, f32, &str)> = Vec::new();
             for m in self.pois.markers.iter().filter(|m| matches!(m.category, 26 | 27 | 80)) {
                 let Some(title) = m.title.as_deref() else { continue };
@@ -280,7 +286,18 @@ impl Renderer {
                 labels.push((label_rank(m.category, title), x, y, title));
             }
             labels.sort_by_key(|l| l.0);
-            let placed = place_labels(&labels, px, |t| self.text_width(t, px));
+            // Sector names are drawn first; place names keep clear of them.
+            let mut blocked = Vec::new();
+            if view.grid {
+                for row in 0..5 {
+                    for col in 0..5 {
+                        let (x, y) = to_screen(col as f64 / 5.0, row as f64 / 5.0);
+                        let name = sector((col as f64 + 0.5) / 5.0, (row as f64 + 0.5) / 5.0);
+                        blocked.push((x + 6.0, y + 4.0, x + 10.0 + self.text_width(&name, 20.0), y + 28.0));
+                    }
+                }
+            }
+            let placed = place_labels(&labels, px, blocked, |t| self.text_width(t, px));
             for (x, baseline, title) in placed {
                 self.draw_text(&mut pm, title, x, baseline, px, [240, 240, 235], Some(&clip));
             }
@@ -419,8 +436,13 @@ fn label_rank(category: i32, title: &str) -> u8 {
 /// above / below / right / left of its marker that overlaps no label placed
 /// before it; labels with no free spot, and repeated names, are left out.
 /// Returns (left x, baseline y, text).
-fn place_labels<'a>(labels: &[(u8, f32, f32, &'a str)], px: f32, width: impl Fn(&str) -> f32) -> Vec<(f32, f32, &'a str)> {
-    let mut boxes: Vec<(f32, f32, f32, f32)> = Vec::new();
+fn place_labels<'a>(
+    labels: &[(u8, f32, f32, &'a str)],
+    px: f32,
+    blocked: Vec<(f32, f32, f32, f32)>,
+    width: impl Fn(&str) -> f32,
+) -> Vec<(f32, f32, &'a str)> {
+    let mut boxes = blocked;
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let (pad, height) = (3.0, px * 1.05);
@@ -558,7 +580,7 @@ mod tests {
     #[test]
     fn labels_never_overlap() {
         let labels = [(0, 100.0, 100.0, "Big City"), (1, 104.0, 102.0, "Town"), (2, 100.0, 100.0, "Village"), (3, 300.0, 300.0, "Far")];
-        let placed = place_labels(&labels, 15.0, |t| t.len() as f32 * 8.0);
+        let placed = place_labels(&labels, 15.0, Vec::new(), |t| t.len() as f32 * 8.0);
         let boxes: Vec<_> = placed.iter().map(|&(x, b, t)| (x, b - 15.0, x + t.len() as f32 * 8.0, b)).collect();
         for (i, a) in boxes.iter().enumerate() {
             for b in &boxes[i + 1..] {

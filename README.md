@@ -63,6 +63,10 @@ Mausrad zoomt zur Mausposition, mit gedrückter linker Taste verschiebst du die 
 „Zu mir“ unten links springt zurück zu dir. M oder Esc schließen sie wieder; die Minimap ist
 so lange ausgeblendet.
 
+Zoomst du unter 1,0× heraus, blendet sich die Karte aus und SCUMs eigene Karte darunter wird
+sichtbar, etwa für Serverzonen und Airdrops. Die Maus geht dann an SCUM; unten links bleibt nur
+ein kleiner Hinweis: Klick oder Mausrad hoch darauf holt die MiniMap-Karte zurück.
+
 Rechts sitzt eine Seitenleiste wie im Original:
 
 - Position mit Sektor, Ort und Koordinaten
