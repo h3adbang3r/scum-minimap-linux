@@ -41,6 +41,14 @@ pub struct Config {
     pub map_key: String,
     /// POI sections drawn on the full map.
     pub map_poi_sections: Vec<String>,
+    /// Single categories (scummap.bin ids) hidden on the full map.
+    pub map_hidden_categories: Vec<i32>,
+    /// Sector grid and names on the full map.
+    pub map_grid: bool,
+    /// Town names on the full map.
+    pub map_labels: bool,
+    /// Opacity of the map area of the full map (the sidebar stays opaque).
+    pub map_opacity: f32,
     /// POI sections drawn on the minimap.
     pub poi_sections: Vec<String>,
     /// Directory with map-tiles.bin, scummap.bin and fonts.
@@ -74,6 +82,10 @@ impl Default for Config {
             ]
             .map(String::from)
             .to_vec(),
+            map_hidden_categories: Vec::new(),
+            map_grid: true,
+            map_labels: true,
+            map_opacity: 0.95,
             poi_sections: ["Points of interest", "Outposts", "Bunkers", "Quests"].map(String::from).to_vec(),
             data_dir: String::new(),
         }

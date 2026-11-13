@@ -2,7 +2,9 @@
 //! A layer surface on the `overlay` layer stays above fullscreen games.
 
 use crate::config::Config;
-use crate::fullmap::FullMap;
+use crate::fullmap::{FullMap, MapCommand};
+use crate::mapui::MapView;
+use crate::settings::key_label;
 use crate::data::Position;
 use crate::render::{to_argb8888, Frame, Renderer, Status};
 use anyhow::{Context, Result};
@@ -29,7 +31,6 @@ use smithay_client_toolkit::{
 use smithay_client_toolkit::reexports::protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
     Shape, WpCursorShapeDeviceV1,
 };
-use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use wayland_client::{
     globals::registry_queue_init,
@@ -82,7 +83,8 @@ pub struct Overlay {
     cursor_shape: Option<CursorShapeManager>,
     cursor_device: Option<WpCursorShapeDeviceV1>,
     full_map: Option<FullMap>,
-    map_sections: HashSet<String>,
+    cursor_serial: u32,
+    cursor_shape_now: Option<Shape>,
 
     game_focused: bool,
     enabled: bool,
@@ -128,7 +130,8 @@ pub fn run(config: Config, events: Channel<AppEvent>) -> Result<()> {
         cursor_shape: CursorShapeManager::bind(&globals, &qh).ok(),
         cursor_device: None,
         full_map: None,
-        map_sections: config.map_poi_sections.iter().cloned().collect(),
+        cursor_serial: 0,
+        cursor_shape_now: None,
         view_metres: config.view_metres,
         config,
         game_focused: false,
@@ -262,7 +265,8 @@ impl Overlay {
         let name = if self.config.output.is_empty() { self.layer_output.clone() } else { self.config.output.clone() };
         let os = &self.output_state;
         let output = os.outputs().find(|o| !name.is_empty() && os.info(o).and_then(|i| i.name).is_some_and(|n| n == name));
-        self.full_map = FullMap::open(&self.compositor, &self.layer_shell, &self.shm, &self.qh, output.as_ref());
+        self.full_map = FullMap::open(&self.compositor, &self.layer_shell, &self.shm, &self.qh, output.as_ref(), MapView::from_config(&self.config));
+        self.cursor_shape_now = None;
         eprintln!("full map opened");
     }
 
@@ -289,8 +293,8 @@ impl Overlay {
             self.view_metres = new.view_metres;
         }
         self.renderer.set_options(new.size, &new.poi_sections);
-        self.map_sections = new.map_poi_sections.iter().cloned().collect();
         if let Some(m) = &mut self.full_map {
+            m.view = MapView::from_config(&new);
             m.dirty = true;
         }
         eprintln!("config reloaded");
@@ -319,7 +323,7 @@ impl Overlay {
             }
         }
         if let Some(m) = &mut self.full_map {
-            m.draw(&mut self.renderer, self.shown, &self.map_sections);
+            m.draw(&mut self.renderer, self.shown, &key_label(&self.config.map_key));
         }
         self.draw();
     }
@@ -358,6 +362,17 @@ impl Overlay {
         }
         self.dirty = false;
         self.drawn_visible = visible;
+    }
+}
+
+/// Starts the settings window as its own process (SCUM loses focus, so the map closes).
+fn open_settings() {
+    let Ok(me) = std::env::current_exe() else { return };
+    match std::process::Command::new(me).arg("settings").spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        Err(e) => eprintln!("cannot open the settings: {e}"),
     }
 }
 
@@ -408,7 +423,7 @@ impl LayerShellHandler for Overlay {
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, configure: LayerSurfaceConfigure, _: u32) {
         if let Some(m) = self.full_map.as_mut().filter(|m| m.layer.wl_surface() == layer.wl_surface()) {
             m.configure(configure.new_size.0, configure.new_size.1, self.shown);
-            m.draw(&mut self.renderer, self.shown, &self.map_sections);
+            m.draw(&mut self.renderer, self.shown, &key_label(&self.config.map_key));
             return;
         }
         self.configured = true;
@@ -448,21 +463,39 @@ impl SeatHandler for Overlay {
 impl PointerHandler for Overlay {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         let Some(map) = &mut self.full_map else { return };
-        for e in events {
-            if &e.surface != map.layer.wl_surface() {
-                continue;
+        // Drawn on the next tick, so a fast drag does not queue up a frame per motion event.
+        let commands = map.pointer_events(events, self.shown, &self.renderer.pois.categories);
+        for e in events.iter().filter(|e| &e.surface == map.layer.wl_surface()) {
+            if let PointerEventKind::Enter { serial } = e.kind {
+                self.cursor_serial = serial;
+                self.cursor_shape_now = None;
             }
-            let shape = match e.kind {
-                PointerEventKind::Enter { serial } | PointerEventKind::Release { serial, .. } => Some((serial, Shape::Grab)),
-                PointerEventKind::Press { serial, button: 0x110, .. } => Some((serial, Shape::Grabbing)),
-                _ => None,
+            let shape = if map.dragging() {
+                Shape::Grabbing
+            } else if map.over_controls(e.position.0, e.position.1) {
+                Shape::Default
+            } else {
+                Shape::Grab
             };
-            if let (Some((serial, shape)), Some(d)) = (shape, &self.cursor_device) {
-                d.set_shape(serial, shape);
+            if self.cursor_shape_now != Some(shape) {
+                if let Some(d) = &self.cursor_device {
+                    d.set_shape(self.cursor_serial, shape);
+                }
+                self.cursor_shape_now = Some(shape);
             }
         }
-        // Drawn on the next tick, so a fast drag does not queue up a frame per motion event.
-        map.pointer_events(events, self.shown);
+        for command in commands {
+            match command {
+                MapCommand::Save => {
+                    map.view.store(&mut self.config);
+                    match self.config.save() {
+                        Ok(()) => self.config_mtime = Config::modified(),
+                        Err(e) => eprintln!("cannot save the config: {e:#}"),
+                    }
+                }
+                MapCommand::OpenSettings => open_settings(),
+            }
+        }
     }
 }
 

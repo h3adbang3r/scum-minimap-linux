@@ -326,3 +326,99 @@ mod tests {
         assert_eq!(sector(0.99, 0.99), "Z0");
     }
 }
+
+/// German names of the POI sections in scummap.bin.
+pub fn section_label(section: &str) -> &str {
+    match section {
+        "Points of interest" => "Orte",
+        "Outposts" => "Außenposten",
+        "Bunkers" => "Bunker",
+        "Quests" => "Quests",
+        "Buildings" => "Gebäude",
+        "Vehicles" => "Fahrzeuge",
+        "Water sources" => "Wasserquellen",
+        "Radiation" => "Strahlung",
+        "Loot containers" => "Loot-Behälter",
+        "Construction materials" => "Baumaterial",
+        "Crops" => "Pflanzen",
+        "Fishing" => "Angeln",
+        "Hunting" => "Jagd",
+        "Other" => "Sonstiges",
+        other => other,
+    }
+}
+
+/// Sorts sections like the defaults (most useful first), the rest alphabetically.
+pub fn sort_sections(sections: &mut Vec<String>) {
+    const ORDER: [&str; 14] = [
+        "Points of interest", "Outposts", "Bunkers", "Quests", "Buildings", "Vehicles", "Water sources", "Radiation",
+        "Loot containers", "Construction materials", "Crops", "Fishing", "Hunting", "Other",
+    ];
+    sections.sort_by_key(|s| (ORDER.iter().position(|o| o == s).unwrap_or(usize::MAX), s.clone()));
+    sections.dedup();
+}
+
+/// German category names: the original project's translation table plus our own
+/// names for the categories it does not cover.
+pub fn load_category_names(data: &Path) -> HashMap<String, String> {
+    let mut names: HashMap<String, String> = std::fs::read_to_string(data.join("map-object-names-de.tsv"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(en, de)| (en.trim().to_string(), de.trim().to_string()))
+        .collect();
+    for (en, de) in [
+        ("Abandoned bunkers", "Verlassene Bunker"),
+        ("Aircraft spawns", "Flugzeuge"),
+        ("Animal feeders", "Futterstellen"),
+        ("Boat spawns", "Boote"),
+        ("Bunker Hatch Doors", "Bunkerluken"),
+        ("Bunkers", "Bunker"),
+        ("Car garages", "Garagen"),
+        ("Caves", "Höhlen"),
+        ("Decorative fountains", "Zierbrunnen"),
+        ("Drill press / Lathe", "Bohrmaschine / Drehbank"),
+        ("Fishing spots", "Angelplätze"),
+        ("Fishing Supplies", "Angelbedarf"),
+        ("Fountains", "Brunnen"),
+        ("Gas stations", "Tankstellen"),
+        ("Gun Shops", "Waffenläden"),
+        ("Hand water pumps", "Handpumpen"),
+        ("Hunter's Grotto", "Jägergrotte"),
+        ("Hunting Camps", "Jagdlager"),
+        ("Hunting Shops", "Jagdläden"),
+        ("Hunting Towers", "Hochsitze"),
+        ("Industrial storage silos", "Industriesilos"),
+        ("Killboxes", "Killboxen"),
+        ("Lighthouses", "Leuchttürme"),
+        ("Lockers", "Spinde"),
+        ("Medical Containers", "Sanitätskisten"),
+        ("Military Hangars", "Militärhangars"),
+        ("Military Warehouses", "Militärlager"),
+        ("Mine entrances", "Mineneingänge"),
+        ("Motorbike & bicycle spawns", "Motorräder & Fahrräder"),
+        ("Natural springs", "Quellen"),
+        ("Phone Booths", "Telefonzellen"),
+        ("Police stations", "Polizeiwachen"),
+        ("Quest Boards", "Quest-Tafeln"),
+        ("Quest books", "Quest-Bücher"),
+        ("Quest Mailboxes", "Quest-Briefkästen"),
+        ("Research Facilities", "Forschungseinrichtungen"),
+        ("Secret Bunkers", "Geheime Bunker"),
+        ("Small Docks", "Kleine Anleger"),
+        ("Small Shipwrecks", "Kleine Schiffswracks"),
+        ("Underwater Caves", "Unterwasserhöhlen"),
+        ("Vehicle repair shops", "Autowerkstätten"),
+        ("Vehicle spawns", "Fahrzeuge"),
+        ("Villages", "Dörfer"),
+        ("Water dispensers", "Wasserspender"),
+        ("Wells", "Ziehbrunnen"),
+        ("Wheelbarrow spawns", "Schubkarren"),
+        ("Workshops", "Werkstätten"),
+        ("WW2 bunkers", "Weltkriegsbunker"),
+    ] {
+        names.entry(en.to_string()).or_insert_with(|| de.to_string());
+    }
+    names
+}
