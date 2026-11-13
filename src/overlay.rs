@@ -422,7 +422,7 @@ impl LayerShellHandler for Overlay {
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, configure: LayerSurfaceConfigure, _: u32) {
         if let Some(m) = self.full_map.as_mut().filter(|m| m.layer.wl_surface() == layer.wl_surface()) {
-            m.configure(configure.new_size.0, configure.new_size.1, self.shown);
+            m.configure(configure.new_size.0, configure.new_size.1);
             m.draw(&mut self.renderer, self.shown, &key_label(&self.config.map_key));
             return;
         }

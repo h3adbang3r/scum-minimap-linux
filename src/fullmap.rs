@@ -83,19 +83,13 @@ impl FullMap {
         self.map_width().min(self.height as f64).max(1.0)
     }
 
-    pub fn configure(&mut self, width: u32, height: u32, player: Option<Position>) {
+    pub fn configure(&mut self, width: u32, height: u32) {
         self.width = width.max(1);
         self.height = height.max(1);
         self.configured = true;
         if self.cam.is_none() {
-            let fit = self.fit();
-            self.cam = Some(match player {
-                Some(p) => {
-                    let (mx, my) = p.map_point();
-                    MapCamera { mx, my, px_per_map: fit * 4.0 }
-                }
-                None => MapCamera { mx: 0.5, my: 0.5, px_per_map: fit },
-            });
+            // Opens at 1.0×: the whole map, centred.
+            self.cam = Some(MapCamera { mx: 0.5, my: 0.5, px_per_map: self.fit() });
         }
         self.clamp();
         self.dirty = true;
