@@ -6,7 +6,7 @@ use crate::nav::Target;
 use crate::mapui::{self, Action, MapView, UiState};
 use crate::render::{to_argb8888, MapCamera, Renderer};
 use smithay_client_toolkit::{
-    compositor::CompositorState,
+    compositor::{CompositorState, Region},
     seat::pointer::{PointerEvent, PointerEventKind},
     shell::{
         wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerSurface},
@@ -42,6 +42,10 @@ pub struct FullMap {
     pub view: MapView,
     ui: UiState,
     pub dirty: bool,
+    /// Zoomed out below 1.0×: our map is hidden so SCUM's own map (server zones,
+    /// airdrops) shows; only a small hint at the bottom left takes the mouse.
+    scum_view: bool,
+    hint_region: Option<Region>,
 }
 
 impl FullMap {
@@ -53,6 +57,7 @@ impl FullMap {
         output: Option<&wl_output::WlOutput>,
         view: MapView,
     ) -> Option<FullMap> {
+        let hint_region = Region::new(compositor).ok();
         let surface = compositor.create_surface(qh);
         let layer = layer_shell.create_layer_surface(qh, surface, Layer::Overlay, Some("scum-minimap-map"), output);
         layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
@@ -73,6 +78,8 @@ impl FullMap {
             view,
             ui: UiState::default(),
             dirty: true,
+            scum_view: false,
+            hint_region,
         })
     }
 
@@ -86,9 +93,16 @@ impl FullMap {
     }
 
     pub fn configure(&mut self, width: u32, height: u32) {
+        let first = !self.configured;
         self.width = width.max(1);
         self.height = height.max(1);
         self.configured = true;
+        if first {
+            if let Some(region) = &self.hint_region {
+                let r = mapui::scum_hint_rect(self.width, self.height);
+                region.add(r.left() as i32, r.top() as i32, r.width().ceil() as i32, r.height().ceil() as i32);
+            }
+        }
         if self.cam.is_none() {
             // Opens at 1.0×: the whole map, centred.
             self.cam = Some(MapCamera { mx: 0.5, my: 0.5, px_per_map: self.fit() });
@@ -102,7 +116,7 @@ impl FullMap {
     fn clamp(&mut self) {
         let (w, h, fit) = (self.map_width(), self.height as f64, self.fit());
         if let Some(c) = &mut self.cam {
-            c.px_per_map = c.px_per_map.clamp(fit * 0.9, MAX_PX_PER_MAP);
+            c.px_per_map = c.px_per_map.clamp(fit, MAX_PX_PER_MAP);
             c.mx = clamp_axis(c.mx, w / 2.0 / c.px_per_map);
             c.my = clamp_axis(c.my, h / 2.0 / c.px_per_map);
         }
@@ -113,10 +127,33 @@ impl FullMap {
         let (ox, oy) = (x - self.map_width() / 2.0, y - self.height as f64 / 2.0);
         let fit = self.fit();
         let Some(cam) = self.cam.as_mut() else { return };
+        // Zooming out past 1.0× hands over to SCUM's own map.
+        if factor < 1.0 && cam.px_per_map <= fit * 1.001 {
+            self.set_scum_view(true);
+            return;
+        }
         let (px, py) = (cam.mx + ox / cam.px_per_map, cam.my + oy / cam.px_per_map);
-        cam.px_per_map = (cam.px_per_map * factor).clamp(fit * 0.9, MAX_PX_PER_MAP);
+        cam.px_per_map = (cam.px_per_map * factor).clamp(fit, MAX_PX_PER_MAP);
         cam.mx = px - ox / cam.px_per_map;
         cam.my = py - oy / cam.px_per_map;
+        self.dirty = true;
+    }
+
+    fn set_scum_view(&mut self, on: bool) {
+        if on == self.scum_view {
+            return;
+        }
+        self.scum_view = on;
+        self.drag = None;
+        self.dragging_opacity = false;
+        let surface = self.layer.wl_surface();
+        if on {
+            surface.set_input_region(self.hint_region.as_ref().map(|r| r.wl_region()));
+        } else {
+            // Back at 1.0×: the whole map, centred, taking the whole screen's mouse again.
+            surface.set_input_region(None);
+            self.cam = Some(MapCamera { mx: 0.5, my: 0.5, px_per_map: self.fit() });
+        }
         self.dirty = true;
     }
 
@@ -134,6 +171,19 @@ impl FullMap {
                 continue;
             }
             let (x, y) = e.position;
+            if self.scum_view {
+                let back = match e.kind {
+                    PointerEventKind::Press { button: BTN_LEFT, .. } => true,
+                    PointerEventKind::Axis { vertical, .. } => vertical.discrete < 0 || vertical.value120 < 0 || vertical.absolute < 0.0,
+                    _ => false,
+                };
+                let r = mapui::scum_hint_rect(self.width, self.height);
+                let inside = (r.left()..r.right()).contains(&(x as f32)) && (r.top()..r.bottom()).contains(&(y as f32));
+                if back && inside {
+                    self.set_scum_view(false);
+                }
+                continue;
+            }
             let in_sidebar = x >= self.map_width();
             match e.kind {
                 PointerEventKind::Press { button: BTN_LEFT, .. } => match self.ui.hit(x as f32, y as f32).cloned() {
@@ -272,7 +322,7 @@ impl FullMap {
 
     /// Pointer over the sidebar or the zoom/opacity controls.
     pub fn over_controls(&self, x: f64, y: f64) -> bool {
-        x >= self.map_width() || self.ui.hit(x as f32, y as f32).is_some()
+        self.scum_view || x >= self.map_width() || self.ui.hit(x as f32, y as f32).is_some()
     }
 
     pub fn draw(&mut self, renderer: &mut Renderer, player: Option<Position>, map_key: &str, nav: Option<crate::render::Nav>) {
@@ -284,7 +334,11 @@ impl FullMap {
         let Ok((buffer, canvas)) = self.pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888) else {
             return;
         };
-        let pixmap = renderer.draw_full_map(w, h, &cam, player, &self.view, &mut self.ui, map_key, nav);
+        let pixmap = if self.scum_view {
+            renderer.draw_scum_hint(w, h)
+        } else {
+            renderer.draw_full_map(w, h, &cam, player, &self.view, &mut self.ui, map_key, nav)
+        };
         to_argb8888(&pixmap, canvas, 1.0);
         let surface = self.layer.wl_surface();
         surface.damage_buffer(0, 0, w as i32, h as i32);
