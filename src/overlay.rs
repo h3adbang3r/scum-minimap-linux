@@ -425,7 +425,7 @@ impl Overlay {
 /// Starts the settings window as its own process (SCUM loses focus, so the map closes).
 fn open_settings() {
     let Ok(me) = std::env::current_exe() else { return };
-    match std::process::Command::new(me).arg("settings").spawn() {
+    match std::process::Command::new(me).args(["settings", "map"]).spawn() {
         Ok(mut child) => {
             std::thread::spawn(move || child.wait());
         }

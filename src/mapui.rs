@@ -240,7 +240,7 @@ impl Renderer {
         let r = scum_hint_rect(w, h);
         card(&mut pm, r, SURFACE, BORDER, 9.0 * s, None);
         self.draw_text(&mut pm, "SCUM-Karte", r.left() + 16.0 * s, r.top() + 32.0 * s, 17.0 * s, ACCENT, None);
-        let hint = self.text_fit("Klick oder Mausrad hoch: zurück zur MiniMap-Karte", 14.0 * s, r.width() - 130.0 * s);
+        let hint = self.text_fit("Klick oder Mausrad: zurück zur MiniMap-Karte", 14.0 * s, r.width() - 130.0 * s);
         self.draw_text(&mut pm, &hint, r.left() + 112.0 * s, r.top() + 31.0 * s, 14.0 * s, MUTED, None);
         pm
     }

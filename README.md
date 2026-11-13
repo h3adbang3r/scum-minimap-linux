@@ -65,7 +65,7 @@ so lange ausgeblendet.
 
 Zoomst du unter 1,0× heraus, blendet sich die Karte aus und SCUMs eigene Karte darunter wird
 sichtbar, etwa für Serverzonen und Airdrops. Die Maus geht dann an SCUM; unten links bleibt nur
-ein kleiner Hinweis: Klick oder Mausrad hoch darauf holt die MiniMap-Karte zurück.
+ein kleiner Hinweis: Klick oder Mausrad darauf holt die MiniMap-Karte zurück.
 
 Rechts sitzt eine Seitenleiste wie im Original:
 
@@ -90,8 +90,12 @@ die Karte. Alles wird sofort in `config.toml` gespeichert.
 
 ## Einstellungen
 
-Im Startmenü unter **SCUM MiniMap Einstellungen** oder mit `scum-minimap settings`.
-Dort lassen sich Monitor, Ecke, Größe, Ausschnitt, Deckkraft, Tasten und Markierungen einstellen.
+Im Startmenü unter **SCUM MiniMap Einstellungen**, mit `scum-minimap settings` oder über
+**Einstellungen …** in der Seitenleiste der großen Karte. Das Fenster ist wie im Original
+aufgebaut: dunkel, links die Kategorien **Allgemein** (Monitor, Positionsabfrage), **Minimap**
+(Ecke, Abstand, Größe, Ausschnitt, Deckkraft, Drehen, Markierungen), **Große Karte** (Ebenen,
+Deckkraft, Markierungen) und **Tasten**. Mit `scum-minimap settings minimap|map|keys`
+öffnet es direkt auf einer Seite. **Fertig** speichert und schließt.
 Eine laufende Minimap übernimmt die Anzeige-Einstellungen sofort; geänderte Tasten
 gelten nach dem nächsten Start.
 

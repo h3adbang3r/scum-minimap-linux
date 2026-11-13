@@ -45,6 +45,8 @@ pub struct FullMap {
     /// Zoomed out below 1.0×: our map is hidden so SCUM's own map (server zones,
     /// airdrops) shows; only a small hint at the bottom left takes the mouse.
     scum_view: bool,
+    /// When SCUM's map was revealed; the rest of that wheel gesture is ignored.
+    scum_since: std::time::Instant,
     hint_region: Option<Region>,
 }
 
@@ -79,6 +81,7 @@ impl FullMap {
             ui: UiState::default(),
             dirty: true,
             scum_view: false,
+            scum_since: std::time::Instant::now(),
             hint_region,
         })
     }
@@ -148,6 +151,7 @@ impl FullMap {
         self.dragging_opacity = false;
         let surface = self.layer.wl_surface();
         if on {
+            self.scum_since = std::time::Instant::now();
             surface.set_input_region(self.hint_region.as_ref().map(|r| r.wl_region()));
         } else {
             // Back at 1.0×: the whole map, centred, taking the whole screen's mouse again.
@@ -171,15 +175,19 @@ impl FullMap {
                 continue;
             }
             let (x, y) = e.position;
+            if std::env::var_os("SCUM_MINIMAP_DEBUG_POINTER").is_some() {
+                eprintln!("pointer: scum_view={} at ({x:.0},{y:.0}) {:?}", self.scum_view, e.kind);
+            }
             if self.scum_view {
+                // The input region is only the hint, so every event here is on
+                // it. Any wheel turn counts: with natural scrolling or some
+                // mice "up" arrives as a positive value or only as a stop.
                 let back = match e.kind {
                     PointerEventKind::Press { button: BTN_LEFT, .. } => true,
-                    PointerEventKind::Axis { vertical, .. } => vertical.discrete < 0 || vertical.value120 < 0 || vertical.absolute < 0.0,
+                    PointerEventKind::Axis { .. } => self.scum_since.elapsed() > std::time::Duration::from_millis(500),
                     _ => false,
                 };
-                let r = mapui::scum_hint_rect(self.width, self.height);
-                let inside = (r.left()..r.right()).contains(&(x as f32)) && (r.top()..r.bottom()).contains(&(y as f32));
-                if back && inside {
+                if back {
                     self.set_scum_view(false);
                 }
                 continue;
