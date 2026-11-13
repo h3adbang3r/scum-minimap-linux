@@ -2,6 +2,7 @@ mod config;
 mod data;
 mod focus;
 mod fullmap;
+mod mapui;
 mod input;
 mod outputs;
 mod overlay;
@@ -213,12 +214,14 @@ fn render_test(args: &[String]) -> Result<()> {
     let pm = if args.get(3).is_some_and(|v| v == "map") {
         let (mx, my) = pos.map_point();
         let cam = render::MapCamera { mx, my, px_per_map: frame.view_metres };
-        let sections = config.map_poi_sections.iter().cloned().collect();
+        let view = mapui::MapView::from_config(&config);
+        let mut ui = mapui::UiState::default();
+        ui.expanded.insert("Bunkers".into());
         let t = std::time::Instant::now();
-        r.draw_full_map(1920, 1080, &cam, Some(pos), &sections);
+        r.draw_full_map(1920, 1080, &cam, Some(pos), &view, &mut ui, "M");
         eprintln!("full map rendered in {:?}", t.elapsed());
         let t = std::time::Instant::now();
-        let pm = r.draw_full_map(1920, 1080, &cam, Some(pos), &sections);
+        let pm = r.draw_full_map(1920, 1080, &cam, Some(pos), &view, &mut ui, "M");
         eprintln!("again (cached tiles) in {:?}", t.elapsed());
         pm
     } else {

@@ -1,6 +1,7 @@
 //! Settings window (egui). Writes config.toml; a running minimap picks the change up.
 
 use crate::config::Config;
+use crate::data::section_label;
 use crate::outputs::{self, Monitor};
 use anyhow::Result;
 use eframe::egui;
@@ -22,27 +23,6 @@ fn key_choices() -> Vec<String> {
     keys
 }
 
-/// German names for the POI sections in scummap.bin.
-fn section_label(section: &str) -> &str {
-    match section {
-        "Points of interest" => "Orte",
-        "Outposts" => "Außenposten",
-        "Bunkers" => "Bunker",
-        "Quests" => "Quests",
-        "Buildings" => "Gebäude",
-        "Vehicles" => "Fahrzeuge",
-        "Water sources" => "Wasserquellen",
-        "Radiation" => "Strahlung",
-        "Loot containers" => "Loot-Behälter",
-        "Construction materials" => "Baumaterial",
-        "Crops" => "Pflanzen",
-        "Fishing" => "Angeln",
-        "Hunting" => "Jagd",
-        "Other" => "Sonstiges",
-        other => other,
-    }
-}
-
 fn section_toggle(ui: &mut egui::Ui, list: &mut Vec<String>, section: &str) {
     let mut on = list.iter().any(|s| s == section);
     if ui.checkbox(&mut on, "").changed() {
@@ -54,7 +34,7 @@ fn section_toggle(ui: &mut egui::Ui, list: &mut Vec<String>, section: &str) {
     }
 }
 
-fn key_label(key: &str) -> String {
+pub fn key_label(key: &str) -> String {
     if key.is_empty() {
         return "keine".into();
     }
@@ -266,10 +246,7 @@ pub fn run() -> Result<()> {
             Vec::new()
         }
     };
-    // Same order as the defaults first, the rest alphabetically.
-    let order = Config::default().map_poi_sections;
-    sections.sort_by_key(|s| (order.iter().position(|o| o == s).unwrap_or(usize::MAX), s.clone()));
-    sections.dedup();
+    crate::data::sort_sections(&mut sections);
     let app = SettingsApp { saved: config.clone(), config, monitors, keys: key_choices(), sections, message: String::new() };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

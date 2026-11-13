@@ -61,8 +61,17 @@ Das Protokoll der Steam-Variante liegt in `~/.local/state/scum-minimap/scum-mini
 M öffnet über SCUMs Karte eine eigene Vollbild-Karte mit allen POIs und deiner Position.
 Mausrad zoomt zur Mausposition, mit gedrückter linker Taste verschiebst du die Karte,
 ein Rechtsklick springt zurück zu dir. M oder Esc schließen sie wieder; die Minimap ist
-so lange ausgeblendet. Welche Markierungen auf Minimap und großer Karte erscheinen,
-stellst du im Einstellungsfenster unter **Markierungen** ein.
+so lange ausgeblendet.
+
+Rechts sitzt eine Seitenleiste wie im Original:
+
+- Position mit Sektor, Ort und Koordinaten
+- **Ebenen**: Sektorraster und Ortsnamen ein/aus
+- **Markierungen**: jede Gruppe mit Schalter, aufgeklappt jede Kategorie einzeln (mit Anzahl), dazu Alle/Keine
+- **Einstellungen …** öffnet das Einstellungsfenster
+
+Unten links stehen Zoom-Knöpfe (die Mitte setzt den Zoom zurück) und der Deckkraft-Regler für
+die Karte. Alles wird sofort in `config.toml` gespeichert.
 
 ## Einstellungen
 
@@ -86,6 +95,9 @@ Alles landet in `~/.config/scum-minimap/config.toml` (wird beim ersten Start ang
 | `poi_sections` | POI-Gruppen auf der Minimap |
 | `map_key` | Taste für die große Karte (SCUMs Kartentaste, Standard `KEY_M`) |
 | `map_poi_sections` | POI-Gruppen auf der großen Karte |
+| `map_hidden_categories` | einzeln ausgeblendete Kategorien der großen Karte |
+| `map_grid`, `map_labels` | Sektorraster und Ortsnamen auf der großen Karte |
+| `map_opacity` | Deckkraft der großen Karte (0,2 bis 1) |
 | `always_visible` | auch zeigen, wenn SCUM nicht im Vordergrund ist |
 
 ## Fehlersuche
