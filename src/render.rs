@@ -2,6 +2,7 @@
 
 use crate::data::{sector, Category, Pois, Position, Tiles, MAP_METRES, TILE};
 use crate::mapui::{MapView, UiState};
+use crate::nav::{format_distance, format_duration, Route, Target};
 use anyhow::{Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -26,7 +27,17 @@ pub struct Frame<'a> {
     pub status: &'a Status,
     pub view_metres: f64,
     pub rotate: bool,
+    pub nav: Option<Nav<'a>>,
 }
+
+/// Active navigation: target and the current route to it.
+#[derive(Clone, Copy)]
+pub struct Nav<'a> {
+    pub target: &'a Target,
+    pub route: &'a Route,
+}
+
+const ROUTE: [u8; 3] = [90, 190, 255];
 
 /// Camera of the full map: centre in normalised map coordinates and zoom.
 #[derive(Clone, Copy, Debug)]
@@ -92,16 +103,43 @@ impl Renderer {
             self.draw_tiles(&mut pm, Some(&mask), (size as f64 / 2.0, size as f64 / 2.0), mx, my, px_per_map, rotation, cx, cy);
             let sections = self.sections.clone();
             self.draw_pois(&mut pm, Some(&mask), size as f64 / 2.0, &|c: &Category| sections.contains(&c.section), 13.0, mx, my, px_per_map, rotation, cx, cy);
+            let tf = Transform::from_translate(cx, cy).pre_rotate(rotation);
+            let to_px = |p: (f32, f32)| (((p.0 as f64 - mx) * px_per_map) as f32, ((p.1 as f64 - my) * px_per_map) as f32);
+            if let Some(nav) = frame.nav {
+                draw_route(&mut pm, nav.route, to_px, tf, 3.5, Some(&mask));
+                let (tx, ty) = to_px(nav.target.point);
+                let mut t = tiny_skia::Point::from_xy(tx, ty);
+                tf.map_point(&mut t);
+                if ((t.x - cx).powi(2) + (t.y - cy).powi(2)).sqrt() < radius - 8.0 {
+                    draw_target(&mut pm, t.x, t.y, 1.0);
+                }
+            }
             draw_player(&mut pm, cx, cy, if frame.rotate { -90.0 } else { heading_deg });
             if frame.rotate {
                 self.draw_north(&mut pm, rotation, cx, cy, radius);
             }
+            // Ring.
+            let mut stroke = Stroke::default();
+            stroke.width = 2.0;
+            pm.stroke_path(&circle, &paint(Color::from_rgba8(255, 181, 71, 220)), &stroke, Transform::identity(), None);
+            // Target outside the circle: arrow on the ring pointing at it.
+            if let Some(nav) = frame.nav {
+                let (tx, ty) = to_px(nav.target.point);
+                let mut t = tiny_skia::Point::from_xy(tx, ty);
+                tf.map_point(&mut t);
+                let (dx, dy) = (t.x - cx, t.y - cy);
+                let d = (dx * dx + dy * dy).sqrt();
+                if d >= radius - 8.0 {
+                    let angle = dy.atan2(dx);
+                    let (ex, ey) = (cx + angle.cos() * (radius - 9.0), cy + angle.sin() * (radius - 9.0));
+                    draw_edge_arrow(&mut pm, ex, ey, angle.to_degrees());
+                }
+            }
+        } else {
+            let mut stroke = Stroke::default();
+            stroke.width = 2.0;
+            pm.stroke_path(&circle, &paint(Color::from_rgba8(255, 181, 71, 220)), &stroke, Transform::identity(), None);
         }
-
-        // Ring.
-        let mut stroke = Stroke::default();
-        stroke.width = 2.0;
-        pm.stroke_path(&circle, &paint(Color::from_rgba8(255, 181, 71, 220)), &stroke, Transform::identity(), None);
 
         self.draw_status(&mut pm, frame);
         pm
@@ -188,6 +226,7 @@ impl Renderer {
         view: &MapView,
         ui: &mut UiState,
         map_key: &str,
+        nav: Option<Nav>,
     ) -> Pixmap {
         let mut pm = Pixmap::new(w.max(1), h.max(1)).expect("pixmap");
         let map_w = w - crate::mapui::sidebar_width(w, h);
@@ -247,6 +286,15 @@ impl Renderer {
             }
         }
 
+        if let Some(nav) = nav {
+            let to_px = |p: (f32, f32)| to_screen(p.0 as f64, p.1 as f64);
+            draw_route(&mut pm, nav.route, to_px, Transform::identity(), 4.5, Some(&clip));
+            let (tx, ty) = to_screen(nav.target.point.0 as f64, nav.target.point.1 as f64);
+            if tx < map_w as f32 {
+                draw_target(&mut pm, tx, ty, 1.3);
+            }
+        }
+
         if let Some(p) = position {
             let (px, py) = p.map_point();
             let (sx, sy) = to_screen(px, py);
@@ -268,7 +316,10 @@ impl Renderer {
         }
 
         let fit = (map_w.min(h) as f64).max(1.0);
-        self.draw_map_controls(&mut pm, ui, map_w, h, cam.px_per_map / fit, view.opacity);
+        self.draw_map_controls(&mut pm, ui, map_w, h, cam.px_per_map / fit, view.opacity, position.is_some());
+        if let Some(nav) = nav {
+            self.draw_target_card(&mut pm, ui, map_w, h, nav);
+        }
         self.draw_sidebar(&mut pm, ui, map_w, w, h, position, view, map_key);
         pm
     }
@@ -295,7 +346,10 @@ impl Renderer {
             (_, Some(p)) => {
                 let (mx, my) = p.map_point();
                 let place = self.pois.settlement_at(mx, my).map(|s| s.name.clone()).unwrap_or_else(|| "Wildnis".into());
-                (format!("{}  ·  {}", sector(mx, my), place), format!("X {:.0}  Y {:.0}", p.x / 100.0, p.y / 100.0))
+                (format!("{}  ·  {}", sector(mx, my), place), match frame.nav {
+                    Some(nav) => format!("Ziel {}  ·  {}", format_distance(nav.route.metres), format_duration(nav.route.seconds)),
+                    None => format!("X {:.0}  Y {:.0}", p.x / 100.0, p.y / 100.0),
+                })
             }
             (_, None) => ("Warte auf Position…".to_string(), "Copy Location in SCUM belegen".to_string()),
         };
@@ -392,6 +446,46 @@ fn place_labels<'a>(labels: &[(u8, f32, f32, &'a str)], px: f32, width: impl Fn(
         }
     }
     out
+}
+
+/// Route line with a dark casing; `to_px` maps map points to pixels before `tf`.
+fn draw_route(pm: &mut Pixmap, route: &Route, to_px: impl Fn((f32, f32)) -> (f32, f32), tf: Transform, width: f32, mask: Option<&Mask>) {
+    let mut pb = PathBuilder::new();
+    for (i, &p) in route.points.iter().enumerate() {
+        let (x, y) = to_px(p);
+        if i == 0 { pb.move_to(x, y) } else { pb.line_to(x, y) }
+    }
+    let Some(path) = pb.finish() else { return };
+    let mut s = Stroke { width: width + 3.0, line_cap: tiny_skia::LineCap::Round, line_join: tiny_skia::LineJoin::Round, ..Stroke::default() };
+    if !route.on_roads {
+        s.dash = tiny_skia::StrokeDash::new(vec![width * 3.0, width * 2.0], 0.0);
+    }
+    pm.stroke_path(&path, &paint(Color::from_rgba8(8, 20, 34, 200)), &s, tf, mask);
+    s.width = width;
+    pm.stroke_path(&path, &paint(Color::from_rgba8(ROUTE[0], ROUTE[1], ROUTE[2], 255)), &s, tf, mask);
+}
+
+/// Target marker: ringed dot.
+pub(crate) fn draw_target(pm: &mut Pixmap, x: f32, y: f32, scale: f32) {
+    for (r, c) in [(9.0, [8, 20, 34]), (7.0, ROUTE), (3.0, [255, 255, 255])] {
+        if let Some(p) = PathBuilder::from_circle(x, y, r * scale) {
+            pm.fill_path(&p, &paint(Color::from_rgba8(c[0], c[1], c[2], 255)), FillRule::Winding, Transform::identity(), None);
+        }
+    }
+}
+
+fn draw_edge_arrow(pm: &mut Pixmap, x: f32, y: f32, angle_deg: f32) {
+    let tf = Transform::from_translate(x, y).pre_rotate(angle_deg);
+    let mut pb = PathBuilder::new();
+    pb.move_to(8.0, 0.0);
+    pb.line_to(-6.0, -7.0);
+    pb.line_to(-6.0, 7.0);
+    pb.close();
+    if let Some(p) = pb.finish() {
+        pm.fill_path(&p, &paint(Color::from_rgba8(ROUTE[0], ROUTE[1], ROUTE[2], 255)), FillRule::Winding, tf, None);
+        let s = Stroke { width: 1.5, ..Stroke::default() };
+        pm.stroke_path(&p, &paint(Color::from_rgba8(8, 20, 34, 255)), &s, tf, None);
+    }
 }
 
 fn draw_player(pm: &mut Pixmap, cx: f32, cy: f32, heading_deg: f32) {

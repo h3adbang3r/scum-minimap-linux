@@ -1,7 +1,8 @@
 //! Full-screen map opened with SCUM's map key: a second layer surface that
 //! takes the mouse (drag to pan, wheel to zoom, sidebar clicks) but never the keyboard.
 
-use crate::data::{Category, Position};
+use crate::data::Position;
+use crate::nav::Target;
 use crate::mapui::{self, Action, MapView, UiState};
 use crate::render::{to_argb8888, MapCamera, Renderer};
 use smithay_client_toolkit::{
@@ -13,7 +14,6 @@ use smithay_client_toolkit::{
     },
     shm::{slot::SlotPool, Shm},
 };
-use std::collections::HashMap;
 use wayland_client::{protocol::wl_output, protocol::wl_shm, QueueHandle};
 
 const BTN_LEFT: u32 = 0x110;
@@ -26,6 +26,8 @@ pub enum MapCommand {
     /// The view changed: store it in config.toml.
     Save,
     OpenSettings,
+    SetTarget(Target),
+    ClearTarget,
 }
 
 pub struct FullMap {
@@ -122,8 +124,10 @@ impl FullMap {
         &mut self,
         events: &[PointerEvent],
         player: Option<Position>,
-        categories: &HashMap<i32, Category>,
+        renderer: &Renderer,
+        target: Option<&Target>,
     ) -> Vec<MapCommand> {
+        let categories = &renderer.pois.categories;
         let mut commands = Vec::new();
         for e in events {
             if &e.surface != self.layer.wl_surface() {
@@ -146,6 +150,13 @@ impl FullMap {
                         self.dirty = true;
                     }
                     Some(Action::Settings) => commands.push(MapCommand::OpenSettings),
+                    Some(Action::ClearTarget) => commands.push(MapCommand::ClearTarget),
+                    Some(Action::CenterPlayer) => {
+                        if let (Some(p), Some(cam)) = (player, self.cam.as_mut()) {
+                            (cam.mx, cam.my) = p.map_point();
+                            self.dirty = true;
+                        }
+                    }
                     Some(Action::Nothing) => {}
                     Some(action) => {
                         if mapui::apply(&action, &mut self.view, &mut self.ui, categories) {
@@ -167,12 +178,9 @@ impl FullMap {
                         commands.push(MapCommand::Save);
                     }
                 }
-                PointerEventKind::Press { button: BTN_RIGHT, .. } if !in_sidebar => {
-                    if let (Some(p), Some(cam)) = (player, self.cam.as_mut()) {
-                        let (mx, my) = p.map_point();
-                        cam.mx = mx;
-                        cam.my = my;
-                        self.dirty = true;
+                PointerEventKind::Press { button: BTN_RIGHT, .. } if !in_sidebar && self.ui.hit(x as f32, y as f32).is_none() => {
+                    if let Some(command) = self.pick_target(x, y, renderer, target) {
+                        commands.push(command);
                     }
                 }
                 PointerEventKind::Motion { .. } => {
@@ -210,6 +218,54 @@ impl FullMap {
         commands
     }
 
+    /// Right click on the map: the target there (nearest shown POI within reach, else the
+    /// point itself), or clearing the current target when it was clicked.
+    fn pick_target(&self, x: f64, y: f64, renderer: &Renderer, current: Option<&Target>) -> Option<MapCommand> {
+        let cam = self.cam?;
+        let to_screen = |mx: f64, my: f64| {
+            ((mx - cam.mx) * cam.px_per_map + self.map_width() / 2.0, (my - cam.my) * cam.px_per_map + self.height as f64 / 2.0)
+        };
+        let near = |mx: f32, my: f32, reach: f64| {
+            let (sx, sy) = to_screen(mx as f64, my as f64);
+            let d = ((sx - x).powi(2) + (sy - y).powi(2)).sqrt();
+            (d <= reach).then_some(d)
+        };
+        let reach = 14.0 * mapui::scale(self.height) as f64;
+        if let Some(t) = current {
+            if near(t.point.0, t.point.1, reach).is_some() {
+                return Some(MapCommand::ClearTarget);
+            }
+        }
+        let pois = &renderer.pois;
+        let best = pois
+            .markers
+            .iter()
+            .filter(|m| pois.categories.get(&m.category).is_some_and(|c| self.view.shows(c)))
+            .filter_map(|m| near(m.x, m.y, reach).map(|d| (d, m)))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let target = match best {
+            Some((_, m)) => {
+                let category = pois.categories.get(&m.category);
+                let category_name = category.map(|c| renderer.names_de.get(&c.name).cloned().unwrap_or_else(|| c.name.clone()));
+                let name = match (&m.title, category_name) {
+                    (Some(t), _) if !t.trim().is_empty() => t.trim().to_string(),
+                    (_, Some(c)) => format!("{c} ({})", crate::data::sector(m.x as f64, m.y as f64)),
+                    _ => "Markierung".to_string(),
+                };
+                Target { point: (m.x, m.y), name }
+            }
+            None => {
+                let mx = cam.mx + (x - self.map_width() / 2.0) / cam.px_per_map;
+                let my = cam.my + (y - self.height as f64 / 2.0) / cam.px_per_map;
+                if !(0.0..=1.0).contains(&mx) || !(0.0..=1.0).contains(&my) {
+                    return None;
+                }
+                Target { point: (mx as f32, my as f32), name: format!("Punkt in {}", crate::data::sector(mx, my)) }
+            }
+        };
+        Some(MapCommand::SetTarget(target))
+    }
+
     pub fn dragging(&self) -> bool {
         self.drag.is_some() || self.dragging_opacity
     }
@@ -219,7 +275,7 @@ impl FullMap {
         x >= self.map_width() || self.ui.hit(x as f32, y as f32).is_some()
     }
 
-    pub fn draw(&mut self, renderer: &mut Renderer, player: Option<Position>, map_key: &str) {
+    pub fn draw(&mut self, renderer: &mut Renderer, player: Option<Position>, map_key: &str, nav: Option<crate::render::Nav>) {
         if !self.configured || !self.dirty {
             return;
         }
@@ -228,7 +284,7 @@ impl FullMap {
         let Ok((buffer, canvas)) = self.pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888) else {
             return;
         };
-        let pixmap = renderer.draw_full_map(w, h, &cam, player, &self.view, &mut self.ui, map_key);
+        let pixmap = renderer.draw_full_map(w, h, &cam, player, &self.view, &mut self.ui, map_key, nav);
         to_argb8888(&pixmap, canvas, 1.0);
         let surface = self.layer.wl_surface();
         surface.damage_buffer(0, 0, w as i32, h as i32);
