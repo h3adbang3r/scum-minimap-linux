@@ -144,8 +144,12 @@ pub fn apply(action: &Action, view: &mut MapView, ui: &mut UiState, categories: 
             if view.shows(cat) {
                 view.hidden.insert(*id);
             } else {
+                if !view.sections.contains(&cat.section) {
+                    // The section was off: switch it on with only this category.
+                    view.sections.insert(cat.section.clone());
+                    view.hidden.extend(categories.values().filter(|c| c.section == cat.section).map(|c| c.id));
+                }
                 view.hidden.remove(id);
-                view.sections.insert(cat.section.clone());
             }
         }
         Action::All(on) => {
@@ -462,6 +466,10 @@ mod tests {
         // A category of a hidden section switches its section on, alone.
         apply(&Action::Category(3), &mut v, &mut ui, &cats);
         assert!(v.shows(&cats[&3]));
+        // Section A off, then one category on: only that one appears.
+        apply(&Action::Section("A".into()), &mut v, &mut ui, &cats);
+        apply(&Action::Category(2), &mut v, &mut ui, &cats);
+        assert!(v.shows(&cats[&2]) && !v.shows(&cats[&1]));
     }
 
     #[test]

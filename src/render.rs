@@ -226,9 +226,21 @@ impl Renderer {
             }
         }
 
-        let labels = if view.labels && cam.px_per_map > 2500.0 { 15.0 } else { 0.0 };
         let half = (map_w.max(h) as f64) / 2.0 * 1.05;
-        self.draw_pois(&mut pm, Some(&clip), half, &|c: &Category| view.shows(c), labels, cam.mx, cam.my, cam.px_per_map, 0.0, cx, cy);
+        self.draw_pois(&mut pm, Some(&clip), half, &|c: &Category| view.shows(c), 0.0, cam.mx, cam.my, cam.px_per_map, 0.0, cx, cy);
+        // Place names are their own layer, independent of the marker filter.
+        if view.labels && cam.px_per_map > 1600.0 {
+            let px = if cam.px_per_map > 2500.0 { 15.0 } else { 13.0 };
+            for m in self.pois.markers.iter().filter(|m| matches!(m.category, 26 | 27 | 80)) {
+                let Some(title) = &m.title else { continue };
+                let (x, y) = to_screen(m.x as f64, m.y as f64);
+                if x < -100.0 || x > map_w as f32 + 100.0 || y < -20.0 || y > h as f32 + 20.0 {
+                    continue;
+                }
+                let tw = self.text_width(title, px);
+                self.draw_text(&mut pm, title, x - tw / 2.0, y - 8.0, px, [240, 240, 235], Some(&clip));
+            }
+        }
 
         if let Some(p) = position {
             let (px, py) = p.map_point();
