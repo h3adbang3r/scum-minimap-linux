@@ -3,6 +3,7 @@ mod data;
 mod focus;
 mod fullmap;
 mod mapui;
+mod nav;
 mod input;
 mod outputs;
 mod overlay;
@@ -205,11 +206,26 @@ fn render_test(args: &[String]) -> Result<()> {
     let pos = data::Position::parse(args.first().context("position text missing")?).context("invalid position")?;
     let mut r = render::Renderer::new(&config.data_dir(), config.size, &config.poi_sections)?;
     let status = render::Status::Tracking;
+    // Optional target for screenshots: SCUM_MINIMAP_TEST_TARGET="0.94,0.37".
+    let target = std::env::var("SCUM_MINIMAP_TEST_TARGET").ok().and_then(|t| {
+        let (x, y) = t.split_once(',')?;
+        Some(nav::Target { point: (x.trim().parse().ok()?, y.trim().parse().ok()?), name: "Testziel".into() })
+    });
+    let route = target.as_ref().map(|t| {
+        let (mx, my) = pos.map_point();
+        let roads = nav::Roads::load(&config.data_dir()).expect("roads");
+        roads.route((mx as f32, my as f32), t.point)
+    });
+    let nav = match (&target, &route) {
+        (Some(target), Some(route)) => Some(render::Nav { target, route }),
+        _ => None,
+    };
     let frame = render::Frame {
         position: Some(pos),
         status: &status,
         view_metres: args.get(2).and_then(|v| v.parse().ok()).unwrap_or(config.view_metres),
         rotate: args.get(3).is_some_and(|v| v == "rotate"),
+        nav,
     };
     let pm = if args.get(3).is_some_and(|v| v == "map") {
         let (mx, my) = pos.map_point();
@@ -218,10 +234,10 @@ fn render_test(args: &[String]) -> Result<()> {
         let mut ui = mapui::UiState::default();
         ui.expanded.insert("Bunkers".into());
         let t = std::time::Instant::now();
-        r.draw_full_map(1920, 1080, &cam, Some(pos), &view, &mut ui, "M");
+        r.draw_full_map(1920, 1080, &cam, Some(pos), &view, &mut ui, "M", nav);
         eprintln!("full map rendered in {:?}", t.elapsed());
         let t = std::time::Instant::now();
-        let pm = r.draw_full_map(1920, 1080, &cam, Some(pos), &view, &mut ui, "M");
+        let pm = r.draw_full_map(1920, 1080, &cam, Some(pos), &view, &mut ui, "M", nav);
         eprintln!("again (cached tiles) in {:?}", t.elapsed());
         pm
     } else {

@@ -60,7 +60,7 @@ Das Protokoll der Steam-Variante liegt in `~/.local/state/scum-minimap/scum-mini
 
 M öffnet über SCUMs Karte eine eigene Vollbild-Karte mit allen POIs und deiner Position.
 Mausrad zoomt zur Mausposition, mit gedrückter linker Taste verschiebst du die Karte,
-ein Rechtsklick springt zurück zu dir. M oder Esc schließen sie wieder; die Minimap ist
+„Zu mir“ unten links springt zurück zu dir. M oder Esc schließen sie wieder; die Minimap ist
 so lange ausgeblendet.
 
 Rechts sitzt eine Seitenleiste wie im Original:
@@ -69,6 +69,17 @@ Rechts sitzt eine Seitenleiste wie im Original:
 - **Ebenen**: Sektorraster und Ortsnamen ein/aus
 - **Markierungen**: jede Gruppe mit Schalter, aufgeklappt jede Kategorie einzeln (mit Anzahl), dazu Alle/Keine
 - **Einstellungen …** öffnet das Einstellungsfenster
+
+## Navigation
+
+Rechtsklick auf die große Karte setzt ein Ziel: auf eine Markierung (dann mit ihrem Namen)
+oder auf einen beliebigen Punkt. Die Route läuft über das Straßennetz des Originals
+(schnellste Strecke, befestigte Straßen bevorzugt) und wird bei jeder neuen Position neu
+berechnet. Liegt keine Straße sinnvoll dazwischen, zeigt eine gestrichelte Linie die Luftlinie.
+
+- Große Karte: blaue Route, Zielkarte oben links mit Entfernung und Ankunftszeit, × löscht das Ziel
+- Minimap: Route, Ziel, ein Pfeil am Rand zeigt zum Ziel, unten Entfernung und Ankunftszeit
+- Rechtsklick auf das Ziel löscht es, am Ziel (unter 25 m) endet die Navigation von selbst
 
 Unten links stehen Zoom-Knöpfe (die Mitte setzt den Zoom zurück) und der Deckkraft-Regler für
 die Karte. Alles wird sofort in `config.toml` gespeichert.

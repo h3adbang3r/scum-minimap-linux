@@ -2333,6 +2333,7 @@ dependencies = [
  "dirs",
  "eframe",
  "evdev",
+ "flate2",
  "fontdue",
  "image",
  "serde",

@@ -68,6 +68,9 @@ pub enum Action {
     ZoomReset,
     Opacity,
     Settings,
+    /// Centre the map on the player.
+    CenterPlayer,
+    ClearTarget,
     /// Background of the sidebar and controls: swallows the click.
     Nothing,
 }
@@ -240,10 +243,10 @@ impl Renderer {
     }
 
     /// Zoom buttons and opacity slider, bottom left of the map area.
-    pub(crate) fn draw_map_controls(&self, pm: &mut Pixmap, ui: &mut UiState, map_w: u32, h: u32, zoom: f64, opacity: f32) {
+    pub(crate) fn draw_map_controls(&self, pm: &mut Pixmap, ui: &mut UiState, map_w: u32, h: u32, zoom: f64, opacity: f32, has_player: bool) {
         let s = scale(h);
         ui.hits.clear();
-        let width = (380.0 * s).min(map_w as f32 - 40.0 * s);
+        let width = (470.0 * s).min(map_w as f32 - 40.0 * s);
         if width < 200.0 {
             ui.opacity_track = (0.0, 0.0);
             return;
@@ -251,11 +254,14 @@ impl Renderer {
         let r = Rect::from_xywh(20.0 * s, h as f32 - 72.0 * s, width, 52.0 * s).unwrap();
         card(pm, r, SURFACE, BORDER, 9.0 * s, None);
         let (top, bh) = (r.top() + 9.0 * s, 34.0 * s);
-        let buttons = [
+        let mut buttons = vec![
             (r.left() + 10.0 * s, 32.0 * s, "−".to_string(), Action::ZoomOut),
             (r.left() + 46.0 * s, 58.0 * s, format!("{zoom:.1}×"), Action::ZoomReset),
             (r.left() + 108.0 * s, 32.0 * s, "+".to_string(), Action::ZoomIn),
         ];
+        if has_player {
+            buttons.push((r.left() + 148.0 * s, 74.0 * s, "Zu mir".to_string(), Action::CenterPlayer));
+        }
         for (x, w, label, action) in buttons {
             let b = Rect::from_xywh(x, top, w, bh).unwrap();
             card(pm, b, BG, BORDER, 6.0 * s, None);
@@ -264,7 +270,7 @@ impl Renderer {
             self.draw_text(pm, &label, x + (w - tw) / 2.0, top + bh / 2.0 + px * 0.35, px, INK, None);
             ui.hits.push(Hit { rect: b, action });
         }
-        let label_x = r.left() + 154.0 * s;
+        let label_x = r.left() + 236.0 * s;
         self.draw_text(pm, "Deckkraft", label_x, top + bh / 2.0 + 5.0 * s, 14.0 * s, MUTED, None);
         let (a, b) = (label_x + 76.0 * s, r.right() - 18.0 * s);
         let y = top + bh / 2.0;
@@ -283,6 +289,39 @@ impl Renderer {
             ui.hits.push(Hit { rect: Rect::from_xywh(a - 10.0 * s, top, b - a + 20.0 * s, bh).unwrap(), action: Action::Opacity });
         }
         // Clicks on the card background must not start a map drag.
+        ui.hits.push(Hit { rect: r, action: Action::Nothing });
+    }
+
+    /// Target card top left of the map area (as in the original): name, distance, ETA, clear.
+    pub(crate) fn draw_target_card(&self, pm: &mut Pixmap, ui: &mut UiState, map_w: u32, h: u32, nav: crate::render::Nav) {
+        let s = scale(h);
+        let width = (440.0 * s).min(map_w as f32 - 40.0 * s);
+        if width < 200.0 {
+            return;
+        }
+        let r = Rect::from_xywh(20.0 * s, 20.0 * s, width, 92.0 * s).unwrap();
+        card(pm, r, SURFACE, BORDER, 9.0 * s, None);
+        if let Some(dot) = PathBuilder::from_circle(r.left() + 22.0 * s, r.top() + 48.0 * s, 6.0 * s) {
+            pm.fill_path(&dot, &paint(Color::from_rgba8(90, 190, 255, 255)), FillRule::Winding, Transform::identity(), None);
+        }
+        let left = r.left() + 42.0 * s;
+        let text_w = width - 42.0 * s - 70.0 * s;
+        self.draw_text(pm, "ZIEL", left, r.top() + 22.0 * s, 12.0 * s, MUTED, None);
+        let name = self.text_fit(&nav.target.name, 20.0 * s, text_w);
+        self.draw_text(pm, &name, left, r.top() + 50.0 * s, 20.0 * s, INK, None);
+        let how = if nav.route.on_roads { "über Straßen" } else { "Luftlinie" };
+        let info = format!(
+            "{}  ({how})  ·  Ankunft ca. {}",
+            crate::nav::format_distance(nav.route.metres),
+            crate::nav::format_duration(nav.route.seconds)
+        );
+        let info = self.text_fit(&info, 14.0 * s, width - 42.0 * s - 16.0 * s);
+        self.draw_text(pm, &info, left, r.top() + 76.0 * s, 14.0 * s, MUTED, None);
+        let b = Rect::from_xywh(r.right() - 60.0 * s, r.top() + 26.0 * s, 46.0 * s, 36.0 * s).unwrap();
+        card(pm, b, BG, BORDER, 6.0 * s, None);
+        let tw = self.text_width("×", 22.0 * s);
+        self.draw_text(pm, "×", b.left() + (b.width() - tw) / 2.0, b.top() + 26.0 * s, 22.0 * s, INK, None);
+        ui.hits.push(Hit { rect: b, action: Action::ClearTarget });
         ui.hits.push(Hit { rect: r, action: Action::Nothing });
     }
 
@@ -441,7 +480,7 @@ impl Renderer {
         pm.fill_rect(Rect::from_xywh(left, bottom, width, 1.0).unwrap(), &paint(rgb(BORDER)), Transform::identity(), None);
         self.draw_text(pm, "Mausrad: Zoom  ·  Ziehen: Verschieben", left, bottom + 24.0 * s, 13.0 * s, MUTED, None);
         let close = if map_key.is_empty() { "Esc".to_string() } else { format!("{map_key} / Esc") };
-        self.draw_text(pm, &format!("Rechtsklick: zu dir  ·  {close}: Schließen"), left, bottom + 44.0 * s, 13.0 * s, MUTED, None);
+        self.draw_text(pm, &format!("Rechtsklick: Ziel  ·  {close}: Schließen"), left, bottom + 44.0 * s, 13.0 * s, MUTED, None);
     }
 }
 

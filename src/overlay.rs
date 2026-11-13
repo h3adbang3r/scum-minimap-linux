@@ -4,9 +4,10 @@
 use crate::config::Config;
 use crate::fullmap::{FullMap, MapCommand};
 use crate::mapui::MapView;
+use crate::nav::{Roads, Route, Target};
 use crate::settings::key_label;
 use crate::data::Position;
-use crate::render::{to_argb8888, Frame, Renderer, Status};
+use crate::render::{to_argb8888, Frame, Nav, Renderer, Status};
 use anyhow::{Context, Result};
 use calloop::channel::{Channel, Event};
 use calloop::timer::{TimeoutAction, Timer};
@@ -77,6 +78,11 @@ pub struct Overlay {
     config_mtime: Option<std::time::SystemTime>,
     ticks: u32,
     renderer: Renderer,
+    roads: Option<Roads>,
+    target: Option<Target>,
+    route: Option<Route>,
+    /// Latest reported position (not the animated one).
+    player: Option<Position>,
     config: Config,
     seat_state: SeatState,
     pointer: Option<wl_pointer::WlPointer>,
@@ -124,6 +130,16 @@ pub fn run(config: Config, events: Channel<AppEvent>) -> Result<()> {
         configured: false,
         config_mtime: Config::modified(),
         ticks: 0,
+        roads: match Roads::load(&config.data_dir()) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                eprintln!("navigation without roads: {e:#}");
+                None
+            }
+        },
+        target: None,
+        route: None,
+        player: None,
         renderer,
         seat_state: SeatState::new(&globals, &qh),
         pointer: None,
@@ -229,6 +245,8 @@ impl Overlay {
                 if self.status != Status::ChatPaused {
                     self.status = Status::Tracking;
                 }
+                self.player = Some(p);
+                self.update_route();
             }
             AppEvent::ChatPaused(true) => self.status = Status::ChatPaused,
             AppEvent::ChatPaused(false) => {
@@ -259,6 +277,44 @@ impl Overlay {
         }
         self.dirty = true;
         self.draw();
+    }
+
+    /// Sets or clears the navigation target and routes to it.
+    fn set_target(&mut self, target: Option<Target>) {
+        match &target {
+            Some(t) => eprintln!("navigating to {} ({:.4}, {:.4})", t.name, t.point.0, t.point.1),
+            None => eprintln!("navigation cleared"),
+        }
+        self.target = target;
+        self.route = None;
+        self.update_route();
+        self.dirty = true;
+        if let Some(m) = &mut self.full_map {
+            m.dirty = true;
+        }
+    }
+
+    /// Recomputes the route from the latest position (about a millisecond on the road graph).
+    fn update_route(&mut self) {
+        let (Some(target), Some(p)) = (&self.target, self.player) else {
+            self.route = None;
+            return;
+        };
+        let (mx, my) = p.map_point();
+        let from = (mx as f32, my as f32);
+        if crate::nav::metres(from, target.point) < 25.0 {
+            eprintln!("target reached: {}", target.name);
+            self.target = None;
+            self.route = None;
+        } else {
+            self.route = Some(match &self.roads {
+                Some(roads) => roads.route(from, target.point),
+                None => crate::nav::Route::straight(from, target.point),
+            });
+        }
+        if let Some(m) = &mut self.full_map {
+            m.dirty = true;
+        }
     }
 
     fn open_map(&mut self) {
@@ -323,7 +379,7 @@ impl Overlay {
             }
         }
         if let Some(m) = &mut self.full_map {
-            m.draw(&mut self.renderer, self.shown, &key_label(&self.config.map_key));
+            m.draw(&mut self.renderer, self.shown, &key_label(&self.config.map_key), match (&self.target, &self.route) { (Some(target), Some(route)) => Some(Nav { target, route }), _ => None });
         }
         self.draw();
     }
@@ -348,7 +404,8 @@ impl Overlay {
             return;
         };
         if visible {
-            let frame = Frame { position: self.shown, status: &self.status, view_metres: self.view_metres, rotate: self.config.rotate };
+            let nav = match (&self.target, &self.route) { (Some(target), Some(route)) => Some(Nav { target, route }), _ => None };
+            let frame = Frame { position: self.shown, status: &self.status, view_metres: self.view_metres, rotate: self.config.rotate, nav };
             let pixmap = self.renderer.draw(&frame);
             to_argb8888(&pixmap, canvas, self.config.opacity);
         } else {
@@ -423,7 +480,7 @@ impl LayerShellHandler for Overlay {
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, configure: LayerSurfaceConfigure, _: u32) {
         if let Some(m) = self.full_map.as_mut().filter(|m| m.layer.wl_surface() == layer.wl_surface()) {
             m.configure(configure.new_size.0, configure.new_size.1);
-            m.draw(&mut self.renderer, self.shown, &key_label(&self.config.map_key));
+            m.draw(&mut self.renderer, self.shown, &key_label(&self.config.map_key), match (&self.target, &self.route) { (Some(target), Some(route)) => Some(Nav { target, route }), _ => None });
             return;
         }
         self.configured = true;
@@ -464,7 +521,7 @@ impl PointerHandler for Overlay {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         let Some(map) = &mut self.full_map else { return };
         // Drawn on the next tick, so a fast drag does not queue up a frame per motion event.
-        let commands = map.pointer_events(events, self.shown, &self.renderer.pois.categories);
+        let commands = map.pointer_events(events, self.shown, &self.renderer, self.target.as_ref());
         for e in events.iter().filter(|e| &e.surface == map.layer.wl_surface()) {
             if let PointerEventKind::Enter { serial } = e.kind {
                 self.cursor_serial = serial;
@@ -486,7 +543,10 @@ impl PointerHandler for Overlay {
         }
         for command in commands {
             match command {
+                MapCommand::SetTarget(t) => self.set_target(Some(t)),
+                MapCommand::ClearTarget => self.set_target(None),
                 MapCommand::Save => {
+                    let Some(map) = &self.full_map else { continue };
                     map.view.store(&mut self.config);
                     match self.config.save() {
                         Ok(()) => self.config_mtime = Config::modified(),

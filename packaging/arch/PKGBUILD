@@ -52,6 +52,8 @@ package() {
   install -Dm644 "$data/map-tiles.bin" "$pkgdir/usr/share/scum-minimap/map-tiles.bin"
   install -Dm644 "$data/scummap.bin" "$pkgdir/usr/share/scum-minimap/scummap.bin"
   install -Dm644 "$data/map-object-names-de.tsv" "$pkgdir/usr/share/scum-minimap/map-object-names-de.tsv"
+  install -Dm644 "$data/roads.bin" "$pkgdir/usr/share/scum-minimap/roads.bin"
+  install -Dm644 "$data/water-mask.bin" "$pkgdir/usr/share/scum-minimap/water-mask.bin"
   install -Dm644 -t "$pkgdir/usr/share/scum-minimap/fonts" "$data"/fonts/*.ttf
   install -Dm644 "$data/fonts/OFL.txt" "$pkgdir/usr/share/licenses/$pkgname/Barlow-OFL.txt"
 }
