@@ -54,6 +54,8 @@ pub enum AppEvent {
     ToggleMap,
     /// Escape pressed in SCUM: close the full map.
     CloseMap,
+    /// A mouse wheel turned (read from the device, any window).
+    Wheel,
 }
 
 struct Animation {
@@ -266,6 +268,12 @@ impl Overlay {
                 }
             }
             AppEvent::CloseMap => self.close_map(),
+            AppEvent::Wheel => {
+                if let Some(m) = &mut self.full_map {
+                    m.device_wheel();
+                }
+                return;
+            }
             AppEvent::GameOutput(name) => {
                 // A fixed monitor in the config wins; otherwise follow SCUM.
                 if self.config.output.is_empty() && !name.is_empty() && name != self.layer_output {

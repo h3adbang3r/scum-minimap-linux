@@ -75,6 +75,7 @@ fn run(verbose: bool) -> Result<()> {
         Ok(_) => {}
         Err(e) => eprintln!("hotkeys disabled: {e:#}"),
     }
+    input::start_wheel_watch(tx.clone());
     overlay::run(config, rx)
 }
 

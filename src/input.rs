@@ -6,7 +6,7 @@ use crate::data::Position;
 use crate::overlay::AppEvent;
 use anyhow::{Context, Result};
 use calloop::channel::Sender;
-use evdev::{uinput::VirtualDevice, AttributeSet, EventType, InputEvent, KeyCode};
+use evdev::{uinput::VirtualDevice, AttributeSet, EventType, InputEvent, KeyCode, RelativeAxisCode};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -193,6 +193,31 @@ pub fn start_keyboard_watch(config: &Config, shared: &Shared, tx: Sender<AppEven
         });
     }
     Ok(count)
+}
+
+/// Watches mice (read-only) for wheel turns. KWin does not hand wheel events
+/// to the small SCUM-map hint while SCUM's map is open, so they are read here.
+pub fn start_wheel_watch(tx: Sender<AppEvent>) -> usize {
+    let mut count = 0;
+    for (path, mut device) in evdev::enumerate() {
+        if !device.supported_relative_axes().is_some_and(|r| r.contains(RelativeAxisCode::REL_WHEEL)) {
+            continue;
+        }
+        count += 1;
+        eprintln!("wheel: {} ({})", device.name().unwrap_or("?"), path.display());
+        let tx = tx.clone();
+        thread::spawn(move || loop {
+            let Ok(events) = device.fetch_events() else { return };
+            for ev in events {
+                if ev.event_type() == EventType::RELATIVE && ev.code() == RelativeAxisCode::REL_WHEEL.0 && ev.value() != 0 {
+                    if tx.send(AppEvent::Wheel).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+    }
+    count
 }
 
 #[cfg(test)]

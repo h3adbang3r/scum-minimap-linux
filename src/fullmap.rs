@@ -47,6 +47,8 @@ pub struct FullMap {
     scum_view: bool,
     /// When SCUM's map was revealed; the rest of that wheel gesture is ignored.
     scum_since: std::time::Instant,
+    /// The pointer is over the hint (between its Enter and Leave).
+    on_hint: bool,
     hint_region: Option<Region>,
 }
 
@@ -82,6 +84,7 @@ impl FullMap {
             dirty: true,
             scum_view: false,
             scum_since: std::time::Instant::now(),
+            on_hint: false,
             hint_region,
         })
     }
@@ -142,6 +145,13 @@ impl FullMap {
         self.dirty = true;
     }
 
+    /// A wheel turn read from the mouse itself: on the hint it brings our map back.
+    pub fn device_wheel(&mut self) {
+        if self.scum_view && self.on_hint && self.scum_since.elapsed() > std::time::Duration::from_millis(500) {
+            self.set_scum_view(false);
+        }
+    }
+
     fn set_scum_view(&mut self, on: bool) {
         if on == self.scum_view {
             return;
@@ -150,6 +160,7 @@ impl FullMap {
         self.drag = None;
         self.dragging_opacity = false;
         let surface = self.layer.wl_surface();
+        self.on_hint = false;
         if on {
             self.scum_since = std::time::Instant::now();
             surface.set_input_region(self.hint_region.as_ref().map(|r| r.wl_region()));
@@ -185,6 +196,14 @@ impl FullMap {
                 let back = match e.kind {
                     PointerEventKind::Press { button: BTN_LEFT, .. } => true,
                     PointerEventKind::Axis { .. } => self.scum_since.elapsed() > std::time::Duration::from_millis(500),
+                    PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                        self.on_hint = true;
+                        false
+                    }
+                    PointerEventKind::Leave { .. } => {
+                        self.on_hint = false;
+                        false
+                    }
                     _ => false,
                 };
                 if back {
