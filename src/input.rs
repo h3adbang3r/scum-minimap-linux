@@ -53,6 +53,7 @@ pub fn start_copy_loop(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -
     thread::spawn(move || {
         let mut last_text = String::new();
         let mut failures = 0u32;
+        let mut first = true;
         loop {
             let started = Instant::now();
             if focused.load(Ordering::SeqCst) && !chat.load(Ordering::SeqCst) && enabled.load(Ordering::SeqCst) {
@@ -66,6 +67,12 @@ pub fn start_copy_loop(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -
                 match read_position(&last_text, wait, device.is_none()) {
                     Some((text, pos)) => {
                         last_text = text;
+                        if failures >= 4 {
+                            eprintln!("position: back after {failures} failed reads");
+                        } else if first {
+                            eprintln!("position: first one received");
+                        }
+                        first = false;
                         failures = 0;
                         if tx.send(AppEvent::Position(pos)).is_err() {
                             return;
@@ -74,6 +81,9 @@ pub fn start_copy_loop(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -
                     None if device.is_none() => {}
                     None => {
                         failures += 1;
+                        if failures == 4 || failures % 30 == 0 {
+                            eprintln!("position: {failures} reads in a row without a new SCUM location");
+                        }
                         if failures == 4 {
                             let _ = tx.send(AppEvent::Error(format!("Keine Position: Copy Location auf {} legen?", short(copy))));
                         }
