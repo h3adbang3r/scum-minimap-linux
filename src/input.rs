@@ -123,14 +123,61 @@ fn virtual_keyboard(keys: &AttributeSet<KeyCode>) -> Result<VirtualDevice> {
         .context("cannot create the virtual keyboard (see README: uinput access)")
 }
 
+/// Reads the clipboard as text, giving up after `CLIPBOARD_TIMEOUT`.
+///
+/// The text comes through a pipe from the app that owns the clipboard (SCUM via
+/// XWayland). If that app never finishes writing, a plain read would block the
+/// position loop forever and the minimap would freeze; this read cannot.
 pub fn clipboard_text() -> Option<String> {
     use std::io::Read;
+    use std::os::fd::{AsRawFd, OwnedFd};
     use wl_clipboard_rs::paste::{get_contents, ClipboardType, MimeType, Seat};
-    let (mut pipe, _) = get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Text).ok()?;
-    let mut text = String::new();
-    pipe.by_ref().take(4096).read_to_string(&mut text).ok()?;
-    Some(text)
+    let (pipe, _) = get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Text).ok()?;
+    let mut file = std::fs::File::from(OwnedFd::from(pipe));
+    let fd = file.as_raw_fd();
+    // SAFETY: fcntl/poll on a file descriptor we own for the whole block.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+            return None;
+        }
+    }
+    let deadline = Instant::now() + CLIPBOARD_TIMEOUT;
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 1024];
+    loop {
+        match file.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                bytes.extend_from_slice(&chunk[..n]);
+                if bytes.len() >= 4096 {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    let n = CLIPBOARD_STALLS.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n == 1 || n % 20 == 0 {
+                        eprintln!("clipboard: the owner did not deliver within {} ms ({n}x so far), retrying", CLIPBOARD_TIMEOUT.as_millis());
+                    }
+                    return None;
+                }
+                let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+                // SAFETY: one valid pollfd for the duration of the call.
+                unsafe { libc::poll(&mut pfd, 1, left.as_millis().max(1) as i32) };
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    String::from_utf8(bytes).ok()
 }
+
+const CLIPBOARD_TIMEOUT: Duration = Duration::from_millis(400);
+
+/// How often the clipboard owner did not deliver in time.
+pub static CLIPBOARD_STALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Watches all physical keyboards for hotkeys. Needs read access to /dev/input/event*.
 pub fn start_keyboard_watch(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -> Result<usize> {
