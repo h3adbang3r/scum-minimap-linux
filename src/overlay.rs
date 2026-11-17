@@ -58,7 +58,22 @@ pub enum AppEvent {
     Wheel,
     /// The settings window asked for a restart.
     Restart,
+    /// Copy Location has not reached the clipboard for a while.
+    Stuck,
 }
+
+/// A brief, invisible full-screen surface that takes the pointer from SCUM and
+/// gives it back. Opening the big map made SCUM's Copy Location reach the
+/// clipboard again after it had stopped (h3adbang3r tested: only our map
+/// helps, not SCUM's own); this does the same without showing anything.
+struct Kick {
+    layer: LayerSurface,
+    pool: Option<SlotPool>,
+    since: Instant,
+}
+
+const KICK_SHOWN: Duration = Duration::from_millis(250);
+const KICK_EVERY: Duration = Duration::from_secs(5);
 
 struct Animation {
     from: Position,
@@ -111,6 +126,8 @@ pub struct Overlay {
     exe: Option<(std::path::PathBuf, Option<std::time::SystemTime>)>,
     /// mtime of a changed executable, restart once it stays the same for a second.
     exe_pending: Option<std::time::SystemTime>,
+    kick: Option<Kick>,
+    last_kick: Option<Instant>,
     /// Reused minimap buffers with their size; a new one only while the
     /// compositor still holds all of them (at most `MAX_BUFFERS`).
     buffers: Vec<(smithay_client_toolkit::shm::slot::Buffer, u32, u32)>,
@@ -199,6 +216,8 @@ pub fn run(config: Config, events: Channel<AppEvent>) -> Result<bool> {
             (p, m)
         }),
         exe_pending: None,
+        kick: None,
+        last_kick: None,
     };
     // Learn the outputs' names first so the configured monitor can be chosen.
     queue.roundtrip(&mut overlay)?;
@@ -308,6 +327,10 @@ impl Overlay {
                 }
             }
             AppEvent::CloseMap => self.close_map(),
+            AppEvent::Stuck => {
+                self.kick_scum();
+                return;
+            }
             AppEvent::Restart => {
                 eprintln!("restart requested from the settings window");
                 self.restart = true;
@@ -436,7 +459,32 @@ impl Overlay {
         }
     }
 
+    fn kick_scum(&mut self) {
+        if self.kick.is_some() || self.full_map.is_some() || !self.game_focused {
+            return;
+        }
+        if self.last_kick.is_some_and(|t| t.elapsed() < KICK_EVERY) {
+            return;
+        }
+        let name = if self.config.output.is_empty() { self.layer_output.clone() } else { self.config.output.clone() };
+        let os = &self.output_state;
+        let output = os.outputs().find(|o| !name.is_empty() && os.info(o).and_then(|i| i.name).is_some_and(|n| n == name));
+        let surface = self.compositor.create_surface(&self.qh);
+        let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("scum-minimap-kick"), output.as_ref());
+        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        layer.set_size(0, 0);
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        layer.commit();
+        eprintln!("clipboard: SCUM's location stopped arriving, nudging SCUM");
+        self.kick = Some(Kick { layer, pool: None, since: Instant::now() });
+        self.last_kick = Some(Instant::now());
+    }
+
     fn tick(&mut self) {
+        if self.kick.as_ref().is_some_and(|k| k.since.elapsed() >= KICK_SHOWN) {
+            self.kick = None;
+        }
         self.ticks = self.ticks.wrapping_add(1);
         if self.ticks % 30 == 0 {
             self.reload_config();
@@ -589,6 +637,10 @@ impl OutputHandler for Overlay {
 
 impl LayerShellHandler for Overlay {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        if self.kick.as_ref().is_some_and(|k| k.layer.wl_surface() == layer.wl_surface()) {
+            self.kick = None;
+            return;
+        }
         if self.full_map.as_ref().is_some_and(|m| m.layer.wl_surface() == layer.wl_surface()) {
             self.full_map = None;
             return;
@@ -596,6 +648,22 @@ impl LayerShellHandler for Overlay {
         self.exit = true;
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, configure: LayerSurfaceConfigure, _: u32) {
+        if let Some(k) = self.kick.as_mut().filter(|k| k.layer.wl_surface() == layer.wl_surface()) {
+            // Fully transparent, but mapped and taking the pointer.
+            let (w, h) = (configure.new_size.0.max(1), configure.new_size.1.max(1));
+            if let Ok(mut pool) = SlotPool::new((w * h * 4) as usize, &self.shm) {
+                if let Ok((buffer, canvas)) = pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888) {
+                    canvas.fill(0);
+                    let surface = k.layer.wl_surface();
+                    surface.damage_buffer(0, 0, w as i32, h as i32);
+                    if buffer.attach_to(surface).is_ok() {
+                        k.layer.commit();
+                    }
+                }
+                k.pool = Some(pool);
+            }
+            return;
+        }
         if let Some(m) = self.full_map.as_mut().filter(|m| m.layer.wl_surface() == layer.wl_surface()) {
             m.configure(configure.new_size.0, configure.new_size.1);
             m.draw(&mut self.renderer, self.shown, &key_label(&self.config.map_key), match (&self.target, &self.route) { (Some(target), Some(route)) => Some(Nav { target, route }), _ => None });
@@ -636,7 +704,15 @@ impl SeatHandler for Overlay {
 }
 
 impl PointerHandler for Overlay {
-    fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+    fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, pointer: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+        if let Some(k) = &self.kick {
+            for e in events.iter().filter(|e| &e.surface == k.layer.wl_surface()) {
+                if let PointerEventKind::Enter { serial } = e.kind {
+                    // No cursor flicker while the nudge surface has the pointer.
+                    pointer.set_cursor(serial, None, 0, 0);
+                }
+            }
+        }
         let Some(map) = &mut self.full_map else { return };
         // Drawn on the next tick, so a fast drag does not queue up a frame per motion event.
         let commands = map.pointer_events(events, self.shown, &self.renderer, self.target.as_ref());

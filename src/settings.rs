@@ -315,7 +315,11 @@ impl SettingsApp {
                     || self.config.press_key != self.saved.press_key;
                 self.saved = self.config.clone();
                 self.message = if restart {
-                    "Gespeichert. Tasten und Intervall gelten nach dem nächsten Start von SCUM.".into()
+                    // New keys and interval are read at start: restart the running minimap.
+                    match crate::focus::request_restart() {
+                        Ok(()) => "Gespeichert. Die Minimap startet mit den neuen Tasten neu.".into(),
+                        Err(_) => "Gespeichert. Tasten und Intervall gelten beim nächsten Start der Minimap.".into(),
+                    }
                 } else {
                     "Gespeichert. Die laufende Minimap übernimmt das sofort.".into()
                 };
@@ -433,7 +437,7 @@ impl SettingsApp {
     }
 
     fn keys(&mut self, ui: &mut egui::Ui) {
-        ui.label(muted("Neue Tasten gelten nach dem nächsten Start von SCUM.", 14.0));
+        ui.label(muted("Beim Speichern startet die Minimap mit den neuen Tasten neu.", 14.0));
         section(ui, "SCUM", |ui| {
             row(ui, "Copy Location", Some("Muss mit der Taste in SCUM übereinstimmen"), |ui| {
                 Self::key_combo(ui, "copy", &mut self.config.copy_key, &self.keys, false)

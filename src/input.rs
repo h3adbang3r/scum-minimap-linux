@@ -98,6 +98,9 @@ pub fn start_copy_loop(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -
                                 clipboard.x11_seen, clipboard.wayland_seen
                             );
                         }
+                        if failures == 3 || (failures > 3 && failures % 5 == 0) {
+                            let _ = tx.send(AppEvent::Stuck);
+                        }
                         if failures == 4 {
                             let _ = tx.send(AppEvent::Error(format!("Keine Position: Copy Location auf {} legen?", short(copy))));
                         }
