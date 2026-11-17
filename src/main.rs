@@ -76,7 +76,30 @@ fn run(verbose: bool) -> Result<()> {
         Err(e) => eprintln!("hotkeys disabled: {e:#}"),
     }
     input::start_wheel_watch(tx.clone());
-    overlay::run(config, rx)
+    let restart = overlay::run(config, rx)?;
+    // Unloads the KWin script and frees the D-Bus name before the new process takes them.
+    drop(_focus);
+    if restart {
+        restart_self();
+    }
+    Ok(())
+}
+
+/// Replaces this process with a fresh start of the (possibly updated) executable.
+/// The pid stays the same, so the Steam launch wrapper keeps tracking it.
+fn restart_self() {
+    use std::os::unix::process::CommandExt;
+    let args: Vec<String> = std::env::args().collect();
+    let exe = std::env::current_exe()
+        .ok()
+        .map(|p| {
+            // After an update /proc/self/exe reads ".../scum-minimap (deleted)".
+            let s = p.to_string_lossy().trim_end_matches(" (deleted)").to_string();
+            std::path::PathBuf::from(s)
+        })
+        .unwrap_or_else(|| args[0].clone().into());
+    let err = Command::new(&exe).args(&args[1..]).exec();
+    eprintln!("cannot restart {}: {err}", exe.display());
 }
 
 /// Steam launch option wrapper: `scum-minimap launch %command%`.

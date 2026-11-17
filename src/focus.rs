@@ -33,6 +33,20 @@ impl FocusService {
             let _ = self.tx.send(AppEvent::GameFocused(game));
         }
     }
+
+    /// Called by the settings window's "Minimap neu starten" button.
+    fn restart(&self) {
+        let _ = self.tx.send(AppEvent::Restart);
+    }
+}
+
+/// Asks a running overlay to restart itself (settings window button).
+pub fn request_restart() -> Result<()> {
+    let connection = zbus::blocking::Connection::session().context("no D-Bus session bus")?;
+    connection
+        .call_method(Some(BUS_NAME), "/ScumMiniMap", Some(BUS_NAME), "Restart", &())
+        .context("the minimap is not running")?;
+    Ok(())
 }
 
 /// Keeps the D-Bus connection (and so the service) alive.
