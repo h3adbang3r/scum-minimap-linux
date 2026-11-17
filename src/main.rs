@@ -121,7 +121,10 @@ fn game_running() -> bool {
 }
 
 fn clipboard() -> Result<()> {
-    let text = input::clipboard_text().context("clipboard empty or not readable")?;
+    let mut clipboard = input::Clipboard::new();
+    let found = clipboard.location_text();
+    println!("X11 clipboard: {}\nWayland clipboard: {}", clipboard.x11_seen, clipboard.wayland_seen);
+    let text = found.context("clipboard empty or not readable")?;
     println!("text: {text:?}");
     match data::Position::parse(&text) {
         Some(p) => {

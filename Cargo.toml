@@ -1,6 +1,6 @@
 [package]
 name = "scum-minimap"
-version = "0.3.3"
+version = "0.3.4"
 edition = "2024"
 description = "Native SCUM minimap overlay for Linux (KDE Plasma / Wayland)"
 license = "MIT"
@@ -21,6 +21,7 @@ smithay-client-toolkit = { version = "0.21", default-features = false, features 
 tiny-skia = "0.12.0"
 toml = "1.2.1"
 wayland-client = "0.31"
+x11rb = "0.13"
 wl-clipboard-rs = "0.9.5"
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 

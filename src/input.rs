@@ -51,6 +51,7 @@ pub fn start_copy_loop(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -
     let interval = Duration::from_millis(config.interval_ms.max(250));
     let (focused, chat, enabled) = (shared.focused.clone(), shared.chat.clone(), shared.enabled.clone());
     thread::spawn(move || {
+        let mut clipboard = Clipboard::new();
         let mut last_text = String::new();
         let mut failures = 0u32;
         let mut first = true;
@@ -64,7 +65,7 @@ pub fn start_copy_loop(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -
                     let _ = device.emit(&[InputEvent::new(EventType::KEY.0, copy.code(), 0)]);
                 }
                 let wait = if device.is_some() { Duration::from_millis(700) } else { Duration::ZERO };
-                match read_position(&last_text, wait, device.is_none()) {
+                match read_position(&mut clipboard, &last_text, wait, device.is_none()) {
                     Some((text, pos)) => {
                         last_text = text;
                         if failures >= 4 {
@@ -82,7 +83,10 @@ pub fn start_copy_loop(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -
                     None => {
                         failures += 1;
                         if failures == 4 || failures % 30 == 0 {
-                            eprintln!("position: {failures} reads in a row without a new SCUM location");
+                            eprintln!(
+                                "position: {failures} reads in a row without a new SCUM location (X11: {}; Wayland: {})",
+                                clipboard.x11_seen, clipboard.wayland_seen
+                            );
                         }
                         if failures == 4 {
                             let _ = tx.send(AppEvent::Error(format!("Keine Position: Copy Location auf {} legen?", short(copy))));
@@ -100,15 +104,146 @@ fn short(k: KeyCode) -> String {
     format!("{k:?}").trim_start_matches("KEY_").to_string()
 }
 
+/// Where SCUM's location is read from. SCUM runs under XWayland, so its own
+/// X11 clipboard comes first; KWin's copy of it on the Wayland side can lag
+/// behind or stay stale until something else on the desktop changes (which is
+/// why the minimap froze until the big map was opened).
+pub struct Clipboard {
+    x11: Option<X11Clipboard>,
+    x11_tried: Option<Instant>,
+    /// What the last read found, for the log.
+    pub x11_seen: String,
+    pub wayland_seen: String,
+    announced: bool,
+}
+
+impl Clipboard {
+    pub fn new() -> Clipboard {
+        Clipboard { x11: None, x11_tried: None, x11_seen: "-".into(), wayland_seen: "-".into(), announced: false }
+    }
+
+    /// Text that holds a SCUM location, X11 first, then Wayland.
+    pub fn location_text(&mut self) -> Option<String> {
+        if self.x11.is_none() && self.x11_tried.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
+            self.x11_tried = Some(Instant::now());
+            self.x11 = X11Clipboard::connect();
+            if self.x11.is_none() {
+                self.x11_seen = "no X11 connection".into();
+            }
+        }
+        if let Some(x) = self.x11.as_mut() {
+            match x.read(CLIPBOARD_TIMEOUT) {
+                Ok(X11Read::Text(text)) => {
+                    self.x11_seen = describe(&text);
+                    if Position::parse(&text).is_some() {
+                        if !self.announced {
+                            eprintln!("clipboard: reading SCUM's location from its X11 clipboard");
+                            self.announced = true;
+                        }
+                        return Some(text);
+                    }
+                }
+                Ok(X11Read::Empty) => self.x11_seen = "empty".into(),
+                Ok(X11Read::NoAnswer) => self.x11_seen = format!("owner did not answer within {} ms", CLIPBOARD_TIMEOUT.as_millis()),
+                Err(e) => {
+                    self.x11_seen = format!("error: {e}");
+                    self.x11 = None;
+                }
+            }
+        }
+        let text = clipboard_text();
+        self.wayland_seen = match &text {
+            Some(t) => describe(t),
+            None => "empty or not readable".into(),
+        };
+        text
+    }
+}
+
+fn describe(text: &str) -> String {
+    if Position::parse(text).is_some() {
+        return "SCUM location".into();
+    }
+    let short: String = text.chars().take(24).collect();
+    format!("{} chars, not a location ({short:?}…)", text.chars().count())
+}
+
+enum X11Read {
+    Text(String),
+    Empty,
+    NoAnswer,
+}
+
+/// Reads the X11 CLIPBOARD selection through a tiny input-only window.
+struct X11Clipboard {
+    conn: x11rb::rust_connection::RustConnection,
+    window: u32,
+    clipboard: u32,
+    utf8: u32,
+    property: u32,
+}
+
+impl X11Clipboard {
+    fn connect() -> Option<X11Clipboard> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{ConnectionExt, CreateWindowAux, WindowClass};
+        std::env::var_os("DISPLAY")?;
+        let (conn, screen) = x11rb::connect(None).ok()?;
+        let root = conn.setup().roots.get(screen)?.root;
+        let window = conn.generate_id().ok()?;
+        conn.create_window(0, window, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new()).ok()?;
+        let atom = |name: &[u8]| conn.intern_atom(false, name).ok()?.reply().ok().map(|r| r.atom);
+        let (clipboard, utf8, property) = (atom(b"CLIPBOARD")?, atom(b"UTF8_STRING")?, atom(b"SCUM_MINIMAP_CLIP")?);
+        conn.flush().ok()?;
+        Some(X11Clipboard { conn, window, clipboard, utf8, property })
+    }
+
+    fn read(&mut self, timeout: Duration) -> Result<X11Read, String> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+        use x11rb::protocol::Event;
+        let owner = self.conn.get_selection_owner(self.clipboard).map_err(|e| e.to_string())?.reply().map_err(|e| e.to_string())?.owner;
+        if owner == x11rb::NONE {
+            return Ok(X11Read::Empty);
+        }
+        // Answers to earlier requests that came too late.
+        while let Ok(Some(_)) = self.conn.poll_for_event() {}
+        self.conn
+            .convert_selection(self.window, self.clipboard, self.utf8, self.property, x11rb::CURRENT_TIME)
+            .map_err(|e| e.to_string())?;
+        self.conn.flush().map_err(|e| e.to_string())?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.conn.poll_for_event().map_err(|e| e.to_string())? {
+                Some(Event::SelectionNotify(e)) if e.requestor == self.window => {
+                    if e.property == x11rb::NONE {
+                        return Ok(X11Read::Empty);
+                    }
+                    let reply = self
+                        .conn
+                        .get_property(true, self.window, self.property, AtomEnum::ANY, 0, 1024)
+                        .map_err(|e| e.to_string())?
+                        .reply()
+                        .map_err(|e| e.to_string())?;
+                    return Ok(String::from_utf8(reply.value).map_or(X11Read::Empty, X11Read::Text));
+                }
+                Some(_) => {}
+                None if Instant::now() >= deadline => return Ok(X11Read::NoAnswer),
+                None => thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    }
+}
+
 /// Polls the clipboard until it holds a (preferably new) SCUM location.
-fn read_position(previous: &str, timeout: Duration, only_new: bool) -> Option<(String, Position)> {
+fn read_position(clipboard: &mut Clipboard, previous: &str, timeout: Duration, only_new: bool) -> Option<(String, Position)> {
     let start = Instant::now();
     let mut same: Option<(String, Position)> = None;
     loop {
         if !timeout.is_zero() {
             thread::sleep(Duration::from_millis(60));
         }
-        if let Some(text) = clipboard_text() {
+        if let Some(text) = clipboard.location_text() {
             if let Some(pos) = Position::parse(&text) {
                 if text != previous {
                     return Some((text, pos));
