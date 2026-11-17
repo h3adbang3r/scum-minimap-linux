@@ -103,6 +103,28 @@ pub struct Overlay {
     dirty: bool,
     drawn_visible: bool,
     exit: bool,
+    /// Reused minimap buffers with their size; a new one only while the
+    /// compositor still holds all of them (at most `MAX_BUFFERS`).
+    buffers: Vec<(smithay_client_toolkit::shm::slot::Buffer, u32, u32)>,
+    stats: Stats,
+}
+
+const MAX_BUFFERS: usize = 3;
+
+/// Counters for the log, to see where a frozen minimap stops.
+struct Stats {
+    since: Instant,
+    positions: u32,
+    draws: u32,
+    busy: u32,
+    failed: u32,
+    frames: u32,
+}
+
+impl Stats {
+    fn new() -> Stats {
+        Stats { since: Instant::now(), positions: 0, draws: 0, busy: 0, failed: 0, frames: 0 }
+    }
 }
 
 pub fn run(config: Config, events: Channel<AppEvent>) -> Result<()> {
@@ -157,6 +179,8 @@ pub fn run(config: Config, events: Channel<AppEvent>) -> Result<()> {
         status: Status::Waiting,
         shown: None,
         animation: None,
+        buffers: Vec::new(),
+        stats: Stats::new(),
         dirty: true,
         drawn_visible: false,
         exit: false,
@@ -234,6 +258,7 @@ impl Overlay {
                 }
             }
             AppEvent::Position(p) => {
+                self.stats.positions += 1;
                 match self.shown {
                     Some(from) if distance(&from, &p) < 30_000.0 => {
                         let duration = Duration::from_millis((self.config.interval_ms * 9 / 10).clamp(100, 1500));
@@ -375,6 +400,22 @@ impl Overlay {
         if self.ticks % 30 == 0 {
             self.reload_config();
         }
+        if self.stats.since.elapsed() >= Duration::from_secs(10) {
+            let s = &self.stats;
+            if self.game_focused || s.positions > 0 {
+                eprintln!(
+                    "minimap 10 s: {} positions, {} frames drawn, {} shown by the compositor, {} waits for a free buffer, {} buffer errors, pool {} KiB{}",
+                    s.positions,
+                    s.draws,
+                    s.frames,
+                    s.busy,
+                    s.failed,
+                    self.pool.len() / 1024,
+                    if self.full_map.is_some() { ", big map open" } else { "" }
+                );
+            }
+            self.stats = Stats::new();
+        }
         if let Some(a) = &self.animation {
             let t = (a.start.elapsed().as_secs_f64() / a.duration.as_secs_f64()).min(1.0);
             self.shown = Some(lerp(&a.from, &a.to, t));
@@ -408,9 +449,32 @@ impl Overlay {
             return;
         }
         let (w, h) = self.renderer.dimensions();
-        let Ok((buffer, canvas)) = self.pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888) else {
-            return;
+        self.buffers.retain(|b| (b.1, b.2) == (w, h));
+        let index = match self.buffers.iter().position(|b| b.0.canvas(&mut self.pool).is_some()) {
+            Some(i) => i,
+            None if self.buffers.len() < MAX_BUFFERS => {
+                match self.pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888) {
+                    Ok((buffer, _)) => {
+                        self.buffers.push((buffer, w, h));
+                        self.buffers.len() - 1
+                    }
+                    Err(e) => {
+                        self.stats.failed += 1;
+                        if self.stats.failed == 1 {
+                            eprintln!("minimap: cannot create a buffer: {e}");
+                        }
+                        return;
+                    }
+                }
+            }
+            None => {
+                // The compositor still holds all our buffers; draw on the next tick.
+                self.stats.busy += 1;
+                return;
+            }
         };
+        let buffer = &self.buffers[index].0;
+        let Some(canvas) = buffer.canvas(&mut self.pool) else { return };
         if visible {
             let nav = match (&self.target, &self.route) { (Some(target), Some(route)) => Some(Nav { target, route }), _ => None };
             let frame = Frame { position: self.shown, status: &self.status, view_metres: self.view_metres, rotate: self.config.rotate, nav };
@@ -422,8 +486,10 @@ impl Overlay {
         let Some(layer) = &self.layer else { return };
         let surface = layer.wl_surface();
         surface.damage_buffer(0, 0, w as i32, h as i32);
+        surface.frame(&self.qh, smithay_client_toolkit::compositor::FrameCallbackData(surface.clone()));
         if buffer.attach_to(surface).is_ok() {
             layer.commit();
+            self.stats.draws += 1;
         }
         self.dirty = false;
         self.drawn_visible = visible;
@@ -463,7 +529,9 @@ fn lerp(a: &Position, b: &Position, t: f64) -> Position {
 impl CompositorHandler for Overlay {
     fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: i32) {}
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
+        self.stats.frames += 1;
+    }
     fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
     fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
 }

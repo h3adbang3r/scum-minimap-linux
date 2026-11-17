@@ -1,6 +1,6 @@
 # Maintainer: h3adbang3r
 pkgname=scum-minimap
-pkgver=0.3.2
+pkgver=0.3.3
 pkgrel=1
 pkgdesc='Native SCUM minimap overlay for Linux (KDE Plasma / Wayland)'
 arch=(x86_64)
