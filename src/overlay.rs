@@ -56,6 +56,8 @@ pub enum AppEvent {
     CloseMap,
     /// A mouse wheel turned (read from the device, any window).
     Wheel,
+    /// The settings window asked for a restart.
+    Restart,
 }
 
 struct Animation {
@@ -103,6 +105,12 @@ pub struct Overlay {
     dirty: bool,
     drawn_visible: bool,
     exit: bool,
+    /// Set when the overlay should start again (new version or settings button).
+    restart: bool,
+    /// Our executable and its mtime at start, to notice a new installed version.
+    exe: Option<(std::path::PathBuf, Option<std::time::SystemTime>)>,
+    /// mtime of a changed executable, restart once it stays the same for a second.
+    exe_pending: Option<std::time::SystemTime>,
     /// Reused minimap buffers with their size; a new one only while the
     /// compositor still holds all of them (at most `MAX_BUFFERS`).
     buffers: Vec<(smithay_client_toolkit::shm::slot::Buffer, u32, u32)>,
@@ -127,7 +135,8 @@ impl Stats {
     }
 }
 
-pub fn run(config: Config, events: Channel<AppEvent>) -> Result<()> {
+/// Runs the overlay; `Ok(true)` means it should be started again.
+pub fn run(config: Config, events: Channel<AppEvent>) -> Result<bool> {
     let renderer = Renderer::new(&config.data_dir(), config.size, &config.poi_sections)?;
     let conn = Connection::connect_to_env().context("no Wayland session (WAYLAND_DISPLAY not set?)")?;
     let (globals, mut queue) = registry_queue_init::<Overlay>(&conn)?;
@@ -184,6 +193,12 @@ pub fn run(config: Config, events: Channel<AppEvent>) -> Result<()> {
         dirty: true,
         drawn_visible: false,
         exit: false,
+        restart: false,
+        exe: std::env::current_exe().ok().map(|p| {
+            let m = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
+            (p, m)
+        }),
+        exe_pending: None,
     };
     // Learn the outputs' names first so the configured monitor can be chosen.
     queue.roundtrip(&mut overlay)?;
@@ -213,7 +228,7 @@ pub fn run(config: Config, events: Channel<AppEvent>) -> Result<()> {
     while !overlay.exit {
         event_loop.dispatch(Duration::from_millis(100), &mut overlay)?;
     }
-    Ok(())
+    Ok(overlay.restart)
 }
 
 impl Overlay {
@@ -293,6 +308,12 @@ impl Overlay {
                 }
             }
             AppEvent::CloseMap => self.close_map(),
+            AppEvent::Restart => {
+                eprintln!("restart requested from the settings window");
+                self.restart = true;
+                self.exit = true;
+                return;
+            }
             AppEvent::Wheel => {
                 if let Some(m) = &mut self.full_map {
                     m.device_wheel();
@@ -395,10 +416,31 @@ impl Overlay {
         self.dirty = true;
     }
 
+    /// pacman replaced our executable: start the new version (after the file
+    /// has stayed unchanged for a second, so the install is complete).
+    fn check_new_version(&mut self) {
+        let Some((path, started)) = &self.exe else { return };
+        let Ok(now) = std::fs::metadata(path).and_then(|m| m.modified()) else {
+            self.exe_pending = None;
+            return;
+        };
+        if Some(now) == *started {
+            return;
+        }
+        if self.exe_pending == Some(now) {
+            eprintln!("new version installed, restarting");
+            self.restart = true;
+            self.exit = true;
+        } else {
+            self.exe_pending = Some(now);
+        }
+    }
+
     fn tick(&mut self) {
         self.ticks = self.ticks.wrapping_add(1);
         if self.ticks % 30 == 0 {
             self.reload_config();
+            self.check_new_version();
         }
         if self.stats.since.elapsed() >= Duration::from_secs(10) {
             let s = &self.stats;

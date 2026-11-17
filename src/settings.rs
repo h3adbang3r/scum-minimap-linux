@@ -479,6 +479,15 @@ impl eframe::App for SettingsApp {
                         let output = self.config.output.clone();
                         self.config = Config { output, ..Config::default() };
                     }
+                    if button(ui, "Minimap neu starten", false, true) {
+                        if self.changed() {
+                            self.save();
+                        }
+                        self.message = match crate::focus::request_restart() {
+                            Ok(()) => "Minimap startet neu, mit allen Einstellungen und der installierten Version.".into(),
+                            Err(e) => format!("Neustart nicht möglich: {e:#}"),
+                        };
+                    }
                     if !self.message.is_empty() {
                         ui.label(muted(&self.message, 13.0));
                     }

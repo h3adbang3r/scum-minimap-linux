@@ -32,6 +32,10 @@ cd scum-minimap-linux && git pull
 cd packaging/arch && makepkg -sif
 ```
 
+Eine laufende Minimap bemerkt die neue Version nach etwa einer Sekunde und startet sich selbst
+neu; SCUM muss nicht neu gestartet werden. Von Hand geht das in den Einstellungen mit
+**Minimap neu starten**.
+
 ## Einrichtung
 
 1. In SCUM unter *Steuerung* **Copy Location** auf **F11** legen.
