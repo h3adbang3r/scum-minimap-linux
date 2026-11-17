@@ -37,13 +37,20 @@ pub fn start_copy_loop(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -
     let mut keys = AttributeSet::<KeyCode>::new();
     keys.insert(copy);
     let mut device = if config.press_key {
-        match virtual_keyboard(&keys) {
+        let uinput = match virtual_keyboard(&keys) {
             Ok(d) => Some(d),
             Err(e) => {
-                eprintln!("{e:#}\nfalling back to clipboard-only mode: press Copy Location in SCUM yourself");
-                let _ = tx.send(AppEvent::Error("Kein uinput: Copy-Taste selbst drücken".into()));
+                eprintln!("{e:#}");
                 None
             }
+        };
+        let xtest = XTestKey::connect(copy);
+        if xtest.is_none() && uinput.is_none() {
+            eprintln!("falling back to clipboard-only mode: press Copy Location in SCUM yourself");
+            let _ = tx.send(AppEvent::Error("Kein uinput: Copy-Taste selbst drücken".into()));
+            None
+        } else {
+            Some(Presser::new(xtest, uinput, copy))
         }
     } else {
         None
@@ -59,10 +66,7 @@ pub fn start_copy_loop(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -
             let started = Instant::now();
             if focused.load(Ordering::SeqCst) && !chat.load(Ordering::SeqCst) && enabled.load(Ordering::SeqCst) {
                 if let Some(device) = device.as_mut() {
-                    // Let SCUM see a held key, not a 0 ms tap.
-                    let _ = device.emit(&[InputEvent::new(EventType::KEY.0, copy.code(), 1)]);
-                    thread::sleep(Duration::from_millis(35));
-                    let _ = device.emit(&[InputEvent::new(EventType::KEY.0, copy.code(), 0)]);
+                    device.press();
                 }
                 let wait = if device.is_some() { Duration::from_millis(700) } else { Duration::ZERO };
                 match read_position(&mut clipboard, &last_text, wait, device.is_none()) {
@@ -75,6 +79,9 @@ pub fn start_copy_loop(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -
                         }
                         first = false;
                         failures = 0;
+                        if let Some(device) = device.as_mut() {
+                            device.worked();
+                        }
                         if tx.send(AppEvent::Position(pos)).is_err() {
                             return;
                         }
@@ -82,6 +89,9 @@ pub fn start_copy_loop(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -
                     None if device.is_none() => {}
                     None => {
                         failures += 1;
+                        if let Some(device) = device.as_mut() {
+                            device.failed();
+                        }
                         if failures == 4 || failures % 30 == 0 {
                             eprintln!(
                                 "position: {failures} reads in a row without a new SCUM location (X11: {}; Wayland: {})",
@@ -98,6 +108,101 @@ pub fn start_copy_loop(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -
         }
     });
     Ok(())
+}
+
+/// Presses SCUM's Copy Location key. Preferred: XTest straight into XWayland,
+/// which hands the key to SCUM like a real one; the uinput keyboard goes
+/// through KWin and SCUM ignored it for minutes at a time. After three misses
+/// in a row the other way is tried, so whichever works wins.
+struct Presser {
+    xtest: Option<XTestKey>,
+    uinput: Option<VirtualDevice>,
+    key: KeyCode,
+    use_xtest: bool,
+    misses: u32,
+    announced: bool,
+}
+
+impl Presser {
+    fn new(xtest: Option<XTestKey>, uinput: Option<VirtualDevice>, key: KeyCode) -> Presser {
+        let use_xtest = xtest.is_some();
+        Presser { xtest, uinput, key, use_xtest, misses: 0, announced: false }
+    }
+
+    fn method(&self) -> &'static str {
+        if self.use_xtest { "XTest (XWayland)" } else { "uinput" }
+    }
+
+    fn press(&mut self) {
+        if !self.announced {
+            eprintln!("copy key: pressing {} via {}", short(self.key), self.method());
+            self.announced = true;
+        }
+        if self.use_xtest {
+            if let Some(x) = self.xtest.as_mut() {
+                if x.press().is_ok() {
+                    return;
+                }
+                eprintln!("copy key: XTest failed, using uinput");
+                self.xtest = None;
+                self.use_xtest = false;
+            }
+        }
+        if let Some(device) = self.uinput.as_mut() {
+            // Let SCUM see a held key, not a 0 ms tap.
+            let _ = device.emit(&[InputEvent::new(EventType::KEY.0, self.key.code(), 1)]);
+            thread::sleep(Duration::from_millis(35));
+            let _ = device.emit(&[InputEvent::new(EventType::KEY.0, self.key.code(), 0)]);
+        }
+    }
+
+    fn worked(&mut self) {
+        self.misses = 0;
+    }
+
+    fn failed(&mut self) {
+        self.misses += 1;
+        let other = if self.use_xtest { self.uinput.is_some() } else { self.xtest.is_some() };
+        if self.misses >= 3 && other {
+            self.use_xtest = !self.use_xtest;
+            self.misses = 0;
+            eprintln!("copy key: no location after 3 presses, switching to {}", self.method());
+        }
+    }
+}
+
+/// Fake key presses through the X server's XTEST extension.
+struct XTestKey {
+    conn: x11rb::rust_connection::RustConnection,
+    keycode: u8,
+}
+
+impl XTestKey {
+    fn connect(key: KeyCode) -> Option<XTestKey> {
+        use x11rb::protocol::xtest::ConnectionExt;
+        std::env::var_os("DISPLAY")?;
+        let (conn, _) = x11rb::connect(None).ok()?;
+        conn.xtest_get_version(2, 2).ok()?.reply().ok()?;
+        // XWayland numbers keys like evdev, shifted by 8.
+        let keycode = u8::try_from(key.code() + 8).ok()?;
+        Some(XTestKey { conn, keycode })
+    }
+
+    fn press(&mut self) -> Result<(), String> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{ConnectionExt as _, KEY_PRESS_EVENT, KEY_RELEASE_EVENT};
+        use x11rb::protocol::xtest::ConnectionExt;
+        let fake = |kind: u8| {
+            self.conn.xtest_fake_input(kind, self.keycode, 0, x11rb::NONE, 0, 0, 0).map_err(|e| e.to_string())?;
+            self.conn.flush().map_err(|e| e.to_string())
+        };
+        fake(KEY_PRESS_EVENT)?;
+        thread::sleep(Duration::from_millis(35));
+        fake(KEY_RELEASE_EVENT)?;
+        // Round trip, so a dead connection shows up as an error here.
+        self.conn.get_input_focus().map_err(|e| e.to_string())?.reply().map_err(|e| e.to_string())?;
+        Ok(())
+    }
 }
 
 fn short(k: KeyCode) -> String {

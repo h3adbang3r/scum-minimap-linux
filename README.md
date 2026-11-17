@@ -11,7 +11,7 @@ für Windows; Karte, POIs und Schrift stammen beim Bauen aus diesem Projekt.
 |---|---|
 | Overlay über dem Spiel | Layer-Shell-Fenster auf der Ebene *overlay*: liegt auch über Vollbild-Spielen und lässt alle Klicks durch |
 | Position | SCUMs **Copy Location** schreibt `{X=… Y=… Z=…\|P=… Y=… R=…}` in die Zwischenablage, die Minimap liest sie direkt aus SCUMs X11-Zwischenablage (XWayland), sonst aus der Wayland-Zwischenablage |
-| Copy-Taste drücken | virtuelle Tastatur über `/dev/uinput`, nur solange SCUM aktiv ist |
+| Copy-Taste drücken | per XTest direkt in XWayland an SCUM, sonst virtuelle Tastatur über `/dev/uinput`; kommt keine Position, wird nach drei Versuchen der andere Weg genommen. Nur solange SCUM aktiv ist |
 | Ist SCUM aktiv? | kleines KWin-Skript meldet das aktive Fenster über D-Bus |
 | Hotkeys, Chat-Pause | liest die Tastaturen über evdev (Gruppe `input`) |
 
