@@ -7,6 +7,7 @@ use crate::overlay::AppEvent;
 use anyhow::{Context, Result};
 use calloop::channel::Sender;
 use evdev::{uinput::VirtualDevice, AttributeSet, EventType, InputEvent, KeyCode, RelativeAxisCode};
+use std::collections::VecDeque;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -59,7 +60,13 @@ pub fn start_copy_loop(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -
     let (focused, chat, enabled) = (shared.focused.clone(), shared.chat.clone(), shared.enabled.clone());
     thread::spawn(move || {
         let mut clipboard = Clipboard::new();
-        let mut last_text = String::new();
+        // The last few location texts. SCUM can stop updating its clipboard
+        // while the X11 side and KWin's Wayland copy hold two different old
+        // locations; reading them in turn looked like a fresh position every
+        // time and the minimap stood still with no failure counted. A text
+        // seen recently is therefore not new.
+        let mut recent: VecDeque<String> = VecDeque::new();
+        let mut log = ReadLog::new();
         let mut failures = 0u32;
         let mut first = true;
         loop {
@@ -69,9 +76,39 @@ pub fn start_copy_loop(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -
                     device.press();
                 }
                 let wait = if device.is_some() { Duration::from_millis(700) } else { Duration::ZERO };
-                match read_position(&mut clipboard, &last_text, wait, device.is_none()) {
+                let previous = recent.back().cloned().unwrap_or_default();
+                let result = match read_position(&mut clipboard, &recent, &previous, wait) {
+                    Read::New(text, pos) => {
+                        log.new_position(clipboard.source, &pos);
+                        Some((text, pos))
+                    }
+                    // Unchanged: the player stands still, which still counts as
+                    // SCUM answering the key. An older location again does not.
+                    Read::Old(text) if text == previous => {
+                        log.same += 1;
+                        match device.is_some() {
+                            true => Position::parse(&text).map(|pos| (text, pos)),
+                            false => None,
+                        }
+                    }
+                    Read::Old(_) => {
+                        log.repeats += 1;
+                        None
+                    }
+                    Read::Nothing => {
+                        log.nothing += 1;
+                        None
+                    }
+                };
+                match result {
                     Some((text, pos)) => {
-                        last_text = text;
+                        if recent.back() != Some(&text) {
+                            recent.retain(|t| *t != text);
+                            recent.push_back(text);
+                            if recent.len() > RECENT {
+                                recent.pop_front();
+                            }
+                        }
                         if failures >= 4 {
                             eprintln!("position: back after {failures} failed reads");
                         } else if first {
@@ -107,6 +144,7 @@ pub fn start_copy_loop(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -
                     }
                 }
             }
+            log.flush(focused.load(Ordering::SeqCst));
             thread::sleep(interval.saturating_sub(started.elapsed()));
         }
     });
@@ -222,12 +260,14 @@ pub struct Clipboard {
     /// What the last read found, for the log.
     pub x11_seen: String,
     pub wayland_seen: String,
+    /// Where the last location came from: "X11" or "Wayland".
+    pub source: &'static str,
     announced: bool,
 }
 
 impl Clipboard {
     pub fn new() -> Clipboard {
-        Clipboard { x11: None, x11_tried: None, x11_seen: "-".into(), wayland_seen: "-".into(), announced: false }
+        Clipboard { x11: None, x11_tried: None, x11_seen: "-".into(), wayland_seen: "-".into(), source: "-", announced: false }
     }
 
     /// Text that holds a SCUM location, X11 first, then Wayland.
@@ -248,6 +288,7 @@ impl Clipboard {
                             eprintln!("clipboard: reading SCUM's location from its X11 clipboard");
                             self.announced = true;
                         }
+                        self.source = "X11";
                         return Some(text);
                     }
                 }
@@ -264,6 +305,7 @@ impl Clipboard {
             Some(t) => describe(t),
             None => "empty or not readable".into(),
         };
+        self.source = "Wayland";
         text
     }
 }
@@ -344,26 +386,89 @@ impl X11Clipboard {
 }
 
 /// Polls the clipboard until it holds a (preferably new) SCUM location.
-fn read_position(clipboard: &mut Clipboard, previous: &str, timeout: Duration, only_new: bool) -> Option<(String, Position)> {
+/// How many recent location texts count as "not new".
+const RECENT: usize = 8;
+
+enum Read {
+    /// A location not among the recent ones.
+    New(String, Position),
+    /// A location seen recently (unchanged, or an older one again).
+    Old(String),
+    Nothing,
+}
+
+/// Waits up to `timeout` for a location that is not among `recent`; failing
+/// that, reports the unchanged one (`previous`) over an older one.
+fn read_position(clipboard: &mut Clipboard, recent: &VecDeque<String>, previous: &str, timeout: Duration) -> Read {
     let start = Instant::now();
-    let mut same: Option<(String, Position)> = None;
+    let mut result = Read::Nothing;
     loop {
         if !timeout.is_zero() {
             thread::sleep(Duration::from_millis(60));
         }
         if let Some(text) = clipboard.location_text() {
             if let Some(pos) = Position::parse(&text) {
-                if text != previous {
-                    return Some((text, pos));
+                if !recent.contains(&text) {
+                    return Read::New(text, pos);
                 }
-                if !only_new {
-                    same = Some((text, pos));
+                if text == previous || !matches!(&result, Read::Old(t) if t == previous) {
+                    result = Read::Old(text);
                 }
             }
         }
         if start.elapsed() >= timeout {
-            return same;
+            return result;
         }
+    }
+}
+
+/// Every 10 s while SCUM is active: where the locations came from and
+/// whether they actually moved, so a standing minimap can be told apart
+/// from a standing player.
+struct ReadLog {
+    since: Instant,
+    x11: u32,
+    wayland: u32,
+    same: u32,
+    repeats: u32,
+    nothing: u32,
+    first: Option<Position>,
+    last: Option<Position>,
+}
+
+impl ReadLog {
+    fn new() -> ReadLog {
+        ReadLog { since: Instant::now(), x11: 0, wayland: 0, same: 0, repeats: 0, nothing: 0, first: None, last: None }
+    }
+
+    fn new_position(&mut self, source: &str, pos: &Position) {
+        if source == "X11" {
+            self.x11 += 1;
+        } else {
+            self.wayland += 1;
+        }
+        if self.first.is_none() {
+            self.first = Some(*pos);
+        }
+        self.last = Some(*pos);
+    }
+
+    fn flush(&mut self, focused: bool) {
+        if self.since.elapsed() < Duration::from_secs(10) {
+            return;
+        }
+        if focused {
+            let moved = match (&self.first, &self.last) {
+                (Some(a), Some(b)) => format!("{:.0} m", ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt() / 100.0),
+                _ => "-".into(),
+            };
+            let at = self.last.map(|p| format!("X={:.0} Y={:.0}", p.x, p.y)).unwrap_or_else(|| "-".into());
+            eprintln!(
+                "clipboard 10 s: {} new from X11, {} from Wayland, {} unchanged, {} older ones again, {} without a location; moved {moved}, now {at}",
+                self.x11, self.wayland, self.same, self.repeats, self.nothing
+            );
+        }
+        *self = ReadLog::new();
     }
 }
 
