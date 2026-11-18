@@ -460,7 +460,9 @@ impl Overlay {
     }
 
     fn kick_scum(&mut self) {
-        if self.kick.is_some() || self.full_map.is_some() || !self.game_focused {
+        // Only while SCUM is the active window and the minimap is shown (not
+        // toggled off): never while the user works in another program.
+        if self.kick.is_some() || !self.game_focused || !self.visible() {
             return;
         }
         if self.last_kick.is_some_and(|t| t.elapsed() < KICK_EVERY) {
