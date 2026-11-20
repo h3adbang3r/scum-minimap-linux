@@ -68,6 +68,12 @@ pub fn start_copy_loop(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -
         let mut recent: VecDeque<String> = VecDeque::new();
         let mut log = ReadLog::new();
         let mut failures = 0u32;
+        // Reads in a row that returned the very same text. A player standing
+        // still does that, but so does SCUM when it stops refreshing its
+        // clipboard (the freeze): the text stays put while the player runs.
+        // The two look identical, so after a few such reads SCUM is nudged
+        // anyway, less and less often while the text stays the same.
+        let mut unchanged = 0u32;
         let mut first = true;
         loop {
             let started = Instant::now();
@@ -79,6 +85,10 @@ pub fn start_copy_loop(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -
                 let previous = recent.back().cloned().unwrap_or_default();
                 let result = match read_position(&mut clipboard, &recent, &previous, wait) {
                     Read::New(text, pos) => {
+                        if unchanged >= 3 {
+                            eprintln!("position: moving again after {unchanged} unchanged reads");
+                        }
+                        unchanged = 0;
                         log.new_position(clipboard.source, &pos);
                         Some((text, pos))
                     }
@@ -86,6 +96,11 @@ pub fn start_copy_loop(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -
                     // SCUM answering the key. An older location again does not.
                     Read::Old(text) if text == previous => {
                         log.same += 1;
+                        unchanged += 1;
+                        if device.is_some() && nudge_due(unchanged) {
+                            eprintln!("position: the same SCUM location {unchanged} reads in a row");
+                            let _ = tx.send(AppEvent::Stuck);
+                        }
                         match device.is_some() {
                             true => Position::parse(&text).map(|pos| (text, pos)),
                             false => None,
@@ -386,6 +401,13 @@ impl X11Clipboard {
 }
 
 /// Polls the clipboard until it holds a (preferably new) SCUM location.
+/// Whether the `unchanged`-th identical read in a row should nudge SCUM:
+/// after 3, 8, 18 and 38 reads, then every 30 (about every 30 s), so a player
+/// who really stands still is bothered rarely.
+fn nudge_due(unchanged: u32) -> bool {
+    matches!(unchanged, 3 | 8 | 18 | 38) || (unchanged > 38 && (unchanged - 38) % 30 == 0)
+}
+
 /// How many recent location texts count as "not new".
 const RECENT: usize = 8;
 
