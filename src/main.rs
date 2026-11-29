@@ -1,6 +1,7 @@
 mod config;
 mod data;
 mod focus;
+mod game_state;
 mod fullmap;
 mod mapui;
 mod nav;
@@ -58,6 +59,7 @@ fn run(verbose: bool) -> Result<()> {
         focused: Arc::new(AtomicBool::new(false)),
         chat: Arc::new(AtomicBool::new(false)),
         enabled: Arc::new(AtomicBool::new(true)),
+        menu: Arc::new(AtomicBool::new(false)),
     };
     let _focus = match focus::FocusWatcher::start(tx.clone(), shared.focused.clone(), &config.game_classes, verbose) {
         Ok(w) => Some(w),
@@ -76,7 +78,8 @@ fn run(verbose: bool) -> Result<()> {
         Err(e) => eprintln!("hotkeys disabled: {e:#}"),
     }
     input::start_wheel_watch(tx.clone());
-    let restart = overlay::run(config, rx)?;
+    game_state::start(tx.clone(), verbose);
+    let restart = overlay::run(config, rx, shared.menu.clone())?;
     // Unloads the KWin script and frees the D-Bus name before the new process takes them.
     drop(_focus);
     if restart {
@@ -123,7 +126,7 @@ fn launch(command: &[String]) -> Result<()> {
         .context("cannot start the overlay")?;
     let status = Command::new(program).args(rest).status().with_context(|| format!("cannot start {program}"))?;
     // Steam's launcher may return while SCUM is still running; wait for the game process too.
-    while game_running() {
+    while game_state::game_running() {
         std::thread::sleep(std::time::Duration::from_secs(3));
     }
     let _ = overlay.kill();
@@ -132,15 +135,6 @@ fn launch(command: &[String]) -> Result<()> {
         std::process::exit(status.code().unwrap_or(1));
     }
     Ok(())
-}
-
-fn game_running() -> bool {
-    let Ok(dir) = std::fs::read_dir("/proc") else { return false };
-    dir.flatten().any(|e| {
-        std::fs::read_to_string(e.path().join("comm"))
-            .map(|c| c.trim().to_ascii_lowercase().starts_with("scum-win64-ship"))
-            .unwrap_or(false)
-    })
 }
 
 fn clipboard() -> Result<()> {
@@ -191,6 +185,23 @@ fn doctor() -> Result<()> {
         }
         None => println!("[INFO] SCUM-Einstellungen nicht gefunden (SCUM einmal starten)"),
     }
+    let mut watch = game_state::LogWatch::new();
+    let scene = watch.poll();
+    match watch.path() {
+        Some(path) => {
+            let state = match (game_state::game_running(), scene) {
+                (false, _) => "SCUM läuft nicht".to_string(),
+                (true, Some(game_state::Scene::Game)) => "im Spiel".to_string(),
+                (true, Some(game_state::Scene::Menu)) => "Hauptmenü (Minimap ausgeblendet)".to_string(),
+                (true, None) => "unbekannt (Minimap wird normal gezeigt)".to_string(),
+            };
+            println!("[INFO] SCUM.log: {}\n       Zustand: {state}", path.display());
+            if !watch.last_line().is_empty() {
+                println!("       letzte Kartenzeile: {}", watch.last_line());
+            }
+        }
+        None => println!("[INFO] SCUM.log nicht gefunden: Hauptmenü-Erkennung aus, Minimap wird normal gezeigt"),
+    }
     if !uinput {
         println!("\n  uinput: Paket neu installieren (udev-Regel) oder: sudo modprobe uinput");
     }
@@ -202,18 +213,7 @@ fn doctor() -> Result<()> {
 
 /// Reads `FullscreenMode` from SCUM's GameUserSettings.ini in every Steam library's Proton prefix.
 fn scum_window_mode() -> Option<(std::path::PathBuf, String)> {
-    let home = dirs::home_dir()?;
-    let mut libraries = vec![home.join(".local/share/Steam"), home.join(".steam/steam")];
-    for root in libraries.clone() {
-        if let Ok(vdf) = std::fs::read_to_string(root.join("steamapps/libraryfolders.vdf")) {
-            for line in vdf.lines() {
-                let parts: Vec<&str> = line.split('"').collect();
-                if parts.len() >= 4 && parts[1] == "path" {
-                    libraries.push(parts[3].replace("\\\\", "/").into());
-                }
-            }
-        }
-    }
+    let libraries = game_state::steam_libraries();
     let local = "steamapps/compatdata/513710/pfx/drive_c/users/steamuser/AppData/Local/SCUM/Saved/Config";
     for lib in libraries {
         for flavour in ["WindowsNoEditor", "Windows"] {

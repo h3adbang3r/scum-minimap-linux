@@ -45,7 +45,7 @@ neu; SCUM muss nicht neu gestartet werden. Von Hand geht das in den Einstellunge
    ```
    Die Minimap startet mit dem Spiel und beendet sich mit ihm.
    Andere Optionen bleiben möglich, z. B. `gamemoderun scum-minimap launch %command%`.
-3. Fertig. Die Minimap erscheint oben rechts, sobald SCUM im Vordergrund ist.
+3. Fertig. Die Minimap erscheint oben rechts, sobald SCUM im Vordergrund ist und ein Spiel läuft (im Hauptmenü bleibt sie aus).
 
 Ohne Steam-Option geht auch `scum-minimap` in einem Terminal (Ausgaben mit `--verbose`).
 Das Protokoll der Steam-Variante liegt in `~/.local/state/scum-minimap/scum-minimap.log`.
@@ -122,6 +122,7 @@ Alles landet in `~/.config/scum-minimap/config.toml` (wird beim ersten Start ang
 | `map_grid`, `map_labels` | Sektorraster und Ortsnamen auf der großen Karte |
 | `map_opacity` | Deckkraft der großen Karte (0,2 bis 1) |
 | `always_visible` | auch zeigen, wenn SCUM nicht im Vordergrund ist |
+| `only_in_game` | im Hauptmenü ausblenden, nur im laufenden Spiel zeigen (Standard an; erkannt über `SCUM.log` im Proton-Prefix, ohne Log wird normal gezeigt) |
 
 ## Fehlersuche
 

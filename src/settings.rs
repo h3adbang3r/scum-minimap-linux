@@ -355,6 +355,10 @@ impl SettingsApp {
             row(ui, "Auch ohne SCUM im Vordergrund zeigen", Some("Sonst blendet sich die Minimap aus, sobald ein anderes Fenster aktiv ist."), |ui| {
                 toggle(ui, &mut self.config.always_visible)
             });
+            separator(ui);
+            row(ui, "Nur im laufenden Spiel zeigen", Some("Im Hauptmenü von SCUM bleibt die Minimap aus (erkannt über SCUM.log)."), |ui| {
+                toggle(ui, &mut self.config.only_in_game)
+            });
         });
         section(ui, "Position aus SCUM", |ui| {
             row(ui, "Copy-Taste automatisch drücken", Some("Die MiniMap drückt „Copy Location“ selbst und liest die Zwischenablage."), |ui| {
