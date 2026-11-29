@@ -147,7 +147,7 @@ impl LogWatch {
         }
         // Started but no map yet: SCUM is still loading into its menu.
         match self.fresh_since {
-            Some(t) if t.elapsed() < STARTUP_GRACE && game_running() => Some(Scene::Menu),
+            Some(t) if t.elapsed() < STARTUP_GRACE => Some(Scene::Menu),
             _ => None,
         }
     }
@@ -167,6 +167,13 @@ impl LogWatch {
         let Some(end) = self.partial.rfind('\n') else { return };
         let complete: String = self.partial.drain(..=end).collect();
         for line in complete.lines() {
+            // SCUM quit: its last line says nothing about a running game.
+            if line.to_ascii_lowercase().contains("log file closed") {
+                self.scene = None;
+                self.fresh_since = None;
+                self.last_line = line.trim().chars().take(200).collect();
+                continue;
+            }
             if let Some((scene, _)) = classify(line) {
                 self.scene = Some(scene);
                 self.last_line = line.trim().chars().take(200).collect();
@@ -194,8 +201,10 @@ pub fn start(tx: Sender<AppEvent>, verbose: bool) {
         let mut last: Option<Option<Scene>> = None;
         let mut announced = false;
         loop {
-            // Not running: no menu to hide from (the log keeps its last line).
-            let state = if game_running() { watch.poll() } else { None };
+            // Decided by the log alone: under Proton the game process is not
+            // always recognisable (h3adbang3r's test of 0.3.12). After SCUM
+            // quits, its "Log file closed" line makes the state unknown.
+            let state = watch.poll();
             if !announced && watch.path().is_some() {
                 eprintln!("game state: following {}", watch.path().unwrap().display());
                 announced = true;
@@ -309,6 +318,33 @@ pub fn game_process() -> Option<GameProcess> {
     found
 }
 
+/// Processes that look like SCUM by name or command line (doctor output).
+#[cfg(not(windows))]
+pub fn scum_like_processes() -> Vec<String> {
+    let me = std::process::id();
+    let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
+    let mut out = Vec::new();
+    for e in dir.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+        if pid == me {
+            continue;
+        }
+        let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+        let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        let cmd = String::from_utf8_lossy(&cmd).replace('\0', " ");
+        let both = format!("{} {}", comm.trim(), cmd).to_ascii_lowercase();
+        if both.contains("scum") && !comm.trim().to_ascii_lowercase().starts_with("scum-minimap") {
+            out.push(format!("{pid} {} | {}", comm.trim(), cmd.trim().chars().take(160).collect::<String>()));
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+pub fn scum_like_processes() -> Vec<String> {
+    Vec::new()
+}
+
 /// `Some((name, matched by process name))` when `pid` is SCUM. Under Proton
 /// the process name is the truncated Windows one ("SCUM-Win64-Ship");
 /// otherwise the command line names SCUM-Win64-Shipping.exe.
@@ -364,6 +400,8 @@ mod tests {
     #[test]
     fn map_lines() {
         let game = [
+            // h3adbang3r's SCUM.log in game (2026-11-29).
+            "[2026.11.29-18.18.15:125][872]LogLoad: Took 2.404274 seconds to LoadMap(/Game/ConZ_Files/Maps/The_Island/The_Island)",
             "[2026.11.29-18.00.00:000][  0]LogLoad: LoadMap: /Game/ConZ_Files/Maps/ConZ/ConZ?Name=Player?listen",
             "[2026.11.29-18.00.00:000][  0]LogWorld: Bringing World /Game/ConZ_Files/Maps/ConZ/ConZ.ConZ up for play (max tick rate 0) at 2026.11.29-18.00.00",
             "LogNet: Browse: 1.2.3.4:7777//Game/ConZ_Files/Maps/ConZ/ConZ",
@@ -406,6 +444,9 @@ mod tests {
         writeln!(f, "nZ?Name=x").unwrap();
         f.flush().unwrap();
         assert_eq!(w.poll(), Some(Scene::Game));
+        writeln!(f, "Log file closed, 11/29/26 18:30:00").unwrap();
+        f.flush().unwrap();
+        assert_eq!(w.poll(), None, "SCUM quit");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

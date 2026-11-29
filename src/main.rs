@@ -193,17 +193,21 @@ fn doctor() -> Result<()> {
             g.pid,
             g.prefix.as_ref().map_or("unbekannt".into(), |p| p.display().to_string())
         ),
-        None => println!("[INFO] SCUM-Prozess: läuft nicht"),
+        None => {
+            println!("[INFO] SCUM-Prozess: nicht erkannt");
+            for p in game_state::scum_like_processes() {
+                println!("       Kandidat: {p}");
+            }
+        }
     }
     let mut watch = game_state::LogWatch::new();
     let scene = watch.poll();
     match watch.path() {
         Some(path) => {
-            let state = match (game.is_some(), scene) {
-                (false, _) => "SCUM läuft nicht".to_string(),
-                (true, Some(game_state::Scene::Game)) => "im Spiel".to_string(),
-                (true, Some(game_state::Scene::Menu)) => "Hauptmenü (Minimap ausgeblendet)".to_string(),
-                (true, None) => "unbekannt (Minimap wird normal gezeigt)".to_string(),
+            let state = match scene {
+                Some(game_state::Scene::Game) => "im Spiel",
+                Some(game_state::Scene::Menu) => "Hauptmenü (Minimap ausgeblendet)",
+                None => "unbekannt oder SCUM beendet (Minimap wird normal gezeigt)",
             };
             println!("[INFO] SCUM.log: {}\n       Zustand: {state}", path.display());
             if !watch.last_line().is_empty() {
