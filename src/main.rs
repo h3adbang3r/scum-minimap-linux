@@ -185,11 +185,21 @@ fn doctor() -> Result<()> {
         }
         None => println!("[INFO] SCUM-Einstellungen nicht gefunden (SCUM einmal starten)"),
     }
+    let game = game_state::game_process();
+    match &game {
+        Some(g) => println!(
+            "[INFO] SCUM-Prozess: {} (pid {}), Prefix: {}",
+            g.name,
+            g.pid,
+            g.prefix.as_ref().map_or("unbekannt".into(), |p| p.display().to_string())
+        ),
+        None => println!("[INFO] SCUM-Prozess: läuft nicht"),
+    }
     let mut watch = game_state::LogWatch::new();
     let scene = watch.poll();
     match watch.path() {
         Some(path) => {
-            let state = match (game_state::game_running(), scene) {
+            let state = match (game.is_some(), scene) {
                 (false, _) => "SCUM läuft nicht".to_string(),
                 (true, Some(game_state::Scene::Game)) => "im Spiel".to_string(),
                 (true, Some(game_state::Scene::Menu)) => "Hauptmenü (Minimap ausgeblendet)".to_string(),

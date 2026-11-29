@@ -101,15 +101,22 @@ impl LogWatch {
     /// Reads what SCUM appended and returns the current state
     /// (`None`: unknown, show the minimap as before).
     pub fn poll(&mut self) -> Option<Scene> {
-        if self.path.is_none() && self.looked.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
+        if self.looked.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
             self.looked = Some(Instant::now());
-            self.path = log_path();
+            // The running game's own prefix wins; it can change between starts.
+            if let Some(found) = log_path() {
+                if self.path.as_ref() != Some(&found) {
+                    self.path = Some(found);
+                    self.id = None;
+                }
+            }
         }
         let path = self.path.clone()?;
         let Ok(meta) = std::fs::metadata(&path) else {
             // Removed (SCUM rotates it at start): look again.
             self.path = None;
             self.id = None;
+            self.looked = None;
             return self.state();
         };
         let id = file_id(&meta);
@@ -212,11 +219,22 @@ pub fn start(tx: Sender<AppEvent>, verbose: bool) {
     });
 }
 
-/// SCUM's log in the Proton prefix of any Steam library.
+const LOG_IN_PREFIX: &str = "drive_c/users/steamuser/AppData/Local/SCUM/Saved/Logs/SCUM.log";
+
+/// SCUM's log: in the prefix of the running game (STEAM_COMPAT_DATA_PATH
+/// may point anywhere, e.g. a custom compatdata folder), otherwise the most
+/// recently written one in any Steam library.
 #[cfg(not(windows))]
 pub fn log_path() -> Option<PathBuf> {
-    let logs = "steamapps/compatdata/513710/pfx/drive_c/users/steamuser/AppData/Local/SCUM/Saved/Logs/SCUM.log";
-    steam_libraries().into_iter().map(|l| l.join(logs)).find(|p| p.exists())
+    if let Some(p) = game_process().and_then(|g| g.prefix).map(|pfx| pfx.join(LOG_IN_PREFIX)).filter(|p| p.exists()) {
+        return Some(p);
+    }
+    steam_libraries()
+        .into_iter()
+        .map(|l| l.join("steamapps/compatdata/513710/pfx").join(LOG_IN_PREFIX))
+        .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
+        .max_by_key(|(m, _)| *m)
+        .map(|(_, p)| p)
 }
 
 #[cfg(windows)]
@@ -242,15 +260,95 @@ pub fn steam_libraries() -> Vec<PathBuf> {
     libraries
 }
 
-/// Whether SCUM's game process runs (under Proton its name stays the Windows one).
+/// The running SCUM game process.
+#[derive(Debug)]
+pub struct GameProcess {
+    pub pid: u32,
+    pub name: String,
+    /// Its Wine prefix (`.../pfx`), from STEAM_COMPAT_DATA_PATH or WINEPREFIX.
+    pub prefix: Option<PathBuf>,
+}
+
+/// Whether SCUM's game process runs.
 #[cfg(not(windows))]
 pub fn game_running() -> bool {
-    let Ok(dir) = std::fs::read_dir("/proc") else { return false };
-    dir.flatten().any(|e| {
-        std::fs::read_to_string(e.path().join("comm"))
-            .map(|c| c.trim().to_ascii_lowercase().starts_with("scum-win64-ship"))
-            .unwrap_or(false)
-    })
+    use std::sync::Mutex;
+    // Checking the last pid is cheap; scan /proc only when it is gone.
+    static LAST: Mutex<Option<u32>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(pid) = *last {
+        if is_game(pid).is_some() {
+            return true;
+        }
+    }
+    *last = game_process().map(|g| g.pid);
+    last.is_some()
+}
+
+#[cfg(not(windows))]
+pub fn game_process() -> Option<GameProcess> {
+    let me = std::process::id();
+    let dir = std::fs::read_dir("/proc").ok()?;
+    let mut found: Option<GameProcess> = None;
+    for e in dir.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+        if pid == me {
+            continue;
+        }
+        let Some((name, by_comm)) = is_game(pid) else { continue };
+        let prefix = wine_prefix(pid);
+        let better = match &found {
+            None => true,
+            // Prefer the game's own process (matched by name) with a known prefix.
+            Some(f) => (by_comm, prefix.is_some()) > (f.name.to_ascii_lowercase().starts_with("scum-win64-shi"), f.prefix.is_some()),
+        };
+        if better {
+            found = Some(GameProcess { pid, name, prefix });
+        }
+    }
+    found
+}
+
+/// `Some((name, matched by process name))` when `pid` is SCUM. Under Proton
+/// the process name is the truncated Windows one ("SCUM-Win64-Ship");
+/// otherwise the command line names SCUM-Win64-Shipping.exe.
+#[cfg(not(windows))]
+fn is_game(pid: u32) -> Option<(String, bool)> {
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    let comm = comm.trim().to_string();
+    let lower = comm.to_ascii_lowercase();
+    if lower.starts_with("scum-minimap") {
+        return None;
+    }
+    if lower.starts_with("scum-win64-shi") {
+        return Some((comm, true));
+    }
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let first = cmdline.split(|&b| b == 0).next().unwrap_or_default();
+    let first = String::from_utf8_lossy(first).to_ascii_lowercase();
+    // Only the program itself, not a wrapper that has it as an argument.
+    first.replace('\\', "/").rsplit('/').next().is_some_and(|exe| exe.starts_with("scum-win64-shipping")).then_some((comm, false))
+}
+
+#[cfg(not(windows))]
+fn wine_prefix(pid: u32) -> Option<PathBuf> {
+    let env = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let mut compat = None;
+    let mut wine = None;
+    for var in env.split(|&b| b == 0) {
+        let var = String::from_utf8_lossy(var);
+        if let Some(v) = var.strip_prefix("STEAM_COMPAT_DATA_PATH=") {
+            compat = Some(PathBuf::from(v).join("pfx"));
+        } else if let Some(v) = var.strip_prefix("WINEPREFIX=") {
+            wine = Some(PathBuf::from(v));
+        }
+    }
+    wine.or(compat).filter(|p| p.join("drive_c").exists())
+}
+
+#[cfg(windows)]
+pub fn game_process() -> Option<GameProcess> {
+    None
 }
 
 #[cfg(windows)]
@@ -279,6 +377,8 @@ mod tests {
             "LogWorld: Bringing World /Game/Maps/Entry.Entry up for play",
             "LogNet: Browse: /Game/ConZ_Files/Maps/ConZ/ConZ?closed",
             "LogLoad: Took 0.5 seconds to LoadMap(/Game/UI/Frontend/FrontendMap)",
+            // From h3adbang3r's SCUM.log (2026-11-29).
+            "[2026.11.29-18.04.06:089][344]LogLoad: Took 2.778160 seconds to LoadMap(/Game/ConZ_Files/Maps/Menus/MainMenu_Halloween_2026/MainMenu_Halloween_2026)",
         ];
         for l in menu {
             assert_eq!(classify(l).map(|c| c.0), Some(Scene::Menu), "{l}");
