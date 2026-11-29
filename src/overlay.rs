@@ -7,6 +7,7 @@ use crate::mapui::MapView;
 use crate::nav::{Roads, Route, Target};
 use crate::settings::key_label;
 use crate::data::Position;
+use crate::game_state::Scene;
 use crate::render::{to_argb8888, Frame, Nav, Renderer, Status};
 use anyhow::{Context, Result};
 use calloop::channel::{Channel, Event};
@@ -32,6 +33,8 @@ use smithay_client_toolkit::{
 use smithay_client_toolkit::reexports::protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
     Shape, WpCursorShapeDeviceV1,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wayland_client::{
     globals::registry_queue_init,
@@ -60,6 +63,8 @@ pub enum AppEvent {
     Restart,
     /// Copy Location has not reached the clipboard for a while.
     Stuck,
+    /// SCUM's log says main menu or game (`None`: unknown).
+    Scene(Option<Scene>),
 }
 
 /// A brief, invisible full-screen surface that takes the pointer from SCUM and
@@ -132,6 +137,9 @@ pub struct Overlay {
     /// compositor still holds all of them (at most `MAX_BUFFERS`).
     buffers: Vec<(smithay_client_toolkit::shm::slot::Buffer, u32, u32)>,
     stats: Stats,
+    /// What SCUM's log says, and the flag the copy loop and hotkeys read.
+    scene: Option<Scene>,
+    menu_flag: Arc<AtomicBool>,
 }
 
 const MAX_BUFFERS: usize = 3;
@@ -153,7 +161,7 @@ impl Stats {
 }
 
 /// Runs the overlay; `Ok(true)` means it should be started again.
-pub fn run(config: Config, events: Channel<AppEvent>) -> Result<bool> {
+pub fn run(config: Config, events: Channel<AppEvent>, menu_flag: Arc<AtomicBool>) -> Result<bool> {
     let renderer = Renderer::new(&config.data_dir(), config.size, &config.poi_sections)?;
     let conn = Connection::connect_to_env().context("no Wayland session (WAYLAND_DISPLAY not set?)")?;
     let (globals, mut queue) = registry_queue_init::<Overlay>(&conn)?;
@@ -218,6 +226,8 @@ pub fn run(config: Config, events: Channel<AppEvent>) -> Result<bool> {
         exe_pending: None,
         kick: None,
         last_kick: None,
+        scene: None,
+        menu_flag,
     };
     // Learn the outputs' names first so the configured monitor can be chosen.
     queue.roundtrip(&mut overlay)?;
@@ -327,6 +337,23 @@ impl Overlay {
                 }
             }
             AppEvent::CloseMap => self.close_map(),
+            AppEvent::Scene(scene) => {
+                let was = self.in_menu();
+                self.scene = scene;
+                self.update_menu();
+                if self.in_menu() && !was {
+                    // Next game may be another server: forget the old position.
+                    self.close_map();
+                    self.kick = None;
+                    self.animation = None;
+                    self.shown = None;
+                    self.player = None;
+                    self.route = None;
+                    if self.status == Status::Tracking {
+                        self.status = Status::Waiting;
+                    }
+                }
+            }
             AppEvent::Stuck => {
                 self.kick_scum();
                 return;
@@ -395,6 +422,9 @@ impl Overlay {
     }
 
     fn open_map(&mut self) {
+        if self.in_menu() {
+            return;
+        }
         let name = if self.config.output.is_empty() { self.layer_output.clone() } else { self.config.output.clone() };
         let os = &self.output_state;
         let output = os.outputs().find(|o| !name.is_empty() && os.info(o).and_then(|i| i.name).is_some_and(|n| n == name));
@@ -431,8 +461,12 @@ impl Overlay {
             m.dirty = true;
         }
         eprintln!("config reloaded");
+        let only_in_game_changed = new.only_in_game != self.config.only_in_game;
         let output = if new.output.is_empty() { self.layer_output.clone() } else { new.output.clone() };
         self.config = new;
+        if only_in_game_changed {
+            self.update_menu();
+        }
         if relayout {
             self.create_layer(&output);
         }
@@ -526,7 +560,16 @@ impl Overlay {
     }
 
     fn visible(&self) -> bool {
-        self.full_map.is_none() && self.enabled && (self.game_focused || self.config.always_visible)
+        self.full_map.is_none() && self.enabled && (self.game_focused || self.config.always_visible) && !self.in_menu()
+    }
+
+    /// SCUM is in its main menu and the minimap should hide there.
+    fn in_menu(&self) -> bool {
+        self.config.only_in_game && self.scene == Some(Scene::Menu)
+    }
+
+    fn update_menu(&self) {
+        self.menu_flag.store(self.in_menu(), Ordering::SeqCst);
     }
 
     fn draw(&mut self) {

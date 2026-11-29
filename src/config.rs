@@ -35,6 +35,8 @@ pub struct Config {
     pub rotate: bool,
     /// Show the minimap even when SCUM is not focused.
     pub always_visible: bool,
+    /// Hide the minimap in SCUM's main menu (read from SCUM.log); only shown in a running game.
+    pub only_in_game: bool,
     /// Window classes treated as SCUM (KWin resourceClass, lower case).
     pub game_classes: Vec<String>,
     /// Key that opens the full map (SCUM's map key).
@@ -74,6 +76,7 @@ impl Default for Config {
             opacity: 0.92,
             rotate: false,
             always_visible: false,
+            only_in_game: true,
             game_classes: vec!["steam_app_513710".into(), "scum-win64-shipping.exe".into(), "scum.exe".into()],
             map_key: "KEY_M".into(),
             map_poi_sections: [

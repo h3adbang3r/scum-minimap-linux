@@ -30,6 +30,8 @@ pub struct Shared {
     pub focused: Arc<AtomicBool>,
     pub chat: Arc<AtomicBool>,
     pub enabled: Arc<AtomicBool>,
+    /// SCUM sits in its main menu and the minimap is hidden there: no key presses.
+    pub menu: Arc<AtomicBool>,
 }
 
 /// Periodically presses the copy key while SCUM is focused and reads the clipboard.
@@ -58,6 +60,7 @@ pub fn start_copy_loop(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -
     };
     let interval = Duration::from_millis(config.interval_ms.max(250));
     let (focused, chat, enabled) = (shared.focused.clone(), shared.chat.clone(), shared.enabled.clone());
+    let menu = shared.menu.clone();
     thread::spawn(move || {
         let mut clipboard = Clipboard::new();
         // The last few location texts. SCUM can stop updating its clipboard
@@ -77,7 +80,11 @@ pub fn start_copy_loop(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -
         let mut first = true;
         loop {
             let started = Instant::now();
-            if focused.load(Ordering::SeqCst) && !chat.load(Ordering::SeqCst) && enabled.load(Ordering::SeqCst) {
+            if focused.load(Ordering::SeqCst)
+                && !chat.load(Ordering::SeqCst)
+                && enabled.load(Ordering::SeqCst)
+                && !menu.load(Ordering::SeqCst)
+            {
                 if let Some(device) = device.as_mut() {
                     device.press();
                 }
@@ -575,6 +582,7 @@ pub fn start_keyboard_watch(config: &Config, shared: &Shared, tx: Sender<AppEven
         count += 1;
         eprintln!("keyboard: {} ({})", device.name().unwrap_or("?"), path.display());
         let (tx, chat, focused, enabled) = (tx.clone(), shared.chat.clone(), shared.focused.clone(), shared.enabled.clone());
+        let menu = shared.menu.clone();
         let chat_open = chat_open.clone();
         thread::spawn(move || {
             let mut chat_since = Instant::now();
@@ -585,7 +593,8 @@ pub fn start_keyboard_watch(config: &Config, shared: &Shared, tx: Sender<AppEven
                         continue;
                     }
                     let k = KeyCode(ev.code());
-                    let in_game = focused.load(Ordering::SeqCst);
+                    // Main menu (minimap hidden there): typing a server name is no hotkey.
+                    let in_game = focused.load(Ordering::SeqCst) && !menu.load(Ordering::SeqCst);
                     if chat.load(Ordering::SeqCst) {
                         let close = matches!(k, KeyCode::KEY_ENTER | KeyCode::KEY_KPENTER | KeyCode::KEY_ESC)
                             || chat_since.elapsed() > Duration::from_secs(120);
