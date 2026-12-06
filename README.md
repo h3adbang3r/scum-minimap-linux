@@ -92,13 +92,39 @@ berechnet. Liegt keine Straße sinnvoll dazwischen, zeigt eine gestrichelte Lini
 Unten links stehen Zoom-Knöpfe (die Mitte setzt den Zoom zurück) und der Deckkraft-Regler für
 die Karte. Alles wird sofort in `config.toml` gespeichert.
 
+## Gruppe
+
+Mitspieler sehen sich gegenseitig auf Minimap und großer Karte: ein farbiger Pfeil mit Namen
+in Blickrichtung. Wer außerhalb der Minimap ist, erscheint als Punkt in seiner Farbe am Rand.
+Auf der großen Karte steht unten links eine Liste mit Sektor und Entfernung; wer seit 20 s
+nichts gesendet hat, wird grau.
+
+Einrichten unter **Einstellungen → Gruppe**: einer drückt **Neu**, schickt den Gruppencode
+(z. B. `K7QPM-XR4TB`) an die anderen, alle tragen denselben Code ein, einen Namen und
+schalten **Position mit der Gruppe teilen** ein. Fertig.
+
+Ohne eigenen Server: Die Mitglieder finden sich über das BitTorrent-DHT (ein signierter
+Eintrag unter einem Schlüssel, der aus dem Gruppencode abgeleitet ist) und verbinden sich
+dann direkt per QUIC ([iroh](https://iroh.computer), mit Hole Punching). Geht keine direkte
+Verbindung, laufen die verschlüsselten Daten über öffentliche iroh-Relays. Jeder kennt
+danach jeden, auch wenn das DHT nur einen Teil der Gruppe listet. Nur wer den Code kennt,
+wird angenommen; Code geheim halten.
+
+Ein eigener Server ist nur nötig, wenn die öffentlichen Relays nicht erreichbar sind: dort
+[`iroh-relay`](https://github.com/n0-computer/iroh/tree/main/iroh-relay) betreiben und die
+URL bei allen unter **Erweitert → Eigener Relay-Server** eintragen.
+
+Testen ohne SCUM, z. B. auf einem zweiten Rechner:
+`scum-minimap group CODE Name "{X=-150000 Y=50000 Z=0|P=0 Y=90 R=0}"` tritt der Gruppe mit
+dieser Position bei und listet die Mitglieder.
+
 ## Einstellungen
 
 Im Startmenü unter **SCUM MiniMap Einstellungen**, mit `scum-minimap settings` oder über
 **Einstellungen …** in der Seitenleiste der großen Karte. Das Fenster ist wie im Original
 aufgebaut: dunkel, links die Kategorien **Allgemein** (Monitor, Positionsabfrage), **Minimap**
 (Ecke, Abstand, Größe, Ausschnitt, Deckkraft, Drehen, Markierungen), **Große Karte** (Ebenen,
-Deckkraft, Markierungen) und **Tasten**. Mit `scum-minimap settings minimap|map|keys`
+Deckkraft, Markierungen), **Tasten** und **Gruppe**. Mit `scum-minimap settings minimap|map|keys|group`
 öffnet es direkt auf einer Seite. **Fertig** speichert und schließt.
 Eine laufende Minimap übernimmt die Anzeige-Einstellungen sofort; geänderte Tasten
 gelten nach dem nächsten Start.
@@ -122,6 +148,9 @@ Alles landet in `~/.config/scum-minimap/config.toml` (wird beim ersten Start ang
 | `map_grid`, `map_labels` | Sektorraster und Ortsnamen auf der großen Karte |
 | `map_opacity` | Deckkraft der großen Karte (0,2 bis 1) |
 | `always_visible` | auch zeigen, wenn SCUM nicht im Vordergrund ist |
+| `group_enabled`, `group_code`, `group_name` | Position mit der Gruppe teilen, Gruppencode, eigener Name |
+| `group_color` | eigene Farbe `#rrggbb`, leer: automatisch |
+| `group_relay` | eigener iroh-relay statt der öffentlichen (leer lassen, wenn es so geht) |
 | `only_in_game` | im Hauptmenü ausblenden, nur im laufenden Spiel zeigen (Standard an; erkannt über `SCUM.log` im Proton-Prefix, ohne Log wird normal gezeigt) |
 
 ## Fehlersuche

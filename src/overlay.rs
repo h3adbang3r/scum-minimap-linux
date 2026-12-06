@@ -140,6 +140,10 @@ pub struct Overlay {
     /// What SCUM's log says, and the flag the copy loop and hotkeys read.
     scene: Option<Scene>,
     menu_flag: Arc<AtomicBool>,
+    /// Position sharing with the group (None: off).
+    group: Option<crate::group::Group>,
+    /// Set by the group's network thread when members changed.
+    group_changed: Arc<AtomicBool>,
 }
 
 const MAX_BUFFERS: usize = 3;
@@ -228,7 +232,10 @@ pub fn run(config: Config, events: Channel<AppEvent>, menu_flag: Arc<AtomicBool>
         last_kick: None,
         scene: None,
         menu_flag,
+        group: None,
+        group_changed: Arc::new(AtomicBool::new(false)),
     };
+    overlay.update_group();
     // Learn the outputs' names first so the configured monitor can be chosen.
     queue.roundtrip(&mut overlay)?;
     queue.roundtrip(&mut overlay)?;
@@ -317,6 +324,9 @@ impl Overlay {
                     self.status = Status::Tracking;
                 }
                 self.player = Some(p);
+                if let Some(g) = &self.group {
+                    g.publish(Some(p));
+                }
                 self.update_route();
             }
             AppEvent::ChatPaused(true) => self.status = Status::ChatPaused,
@@ -349,6 +359,9 @@ impl Overlay {
                     self.shown = None;
                     self.player = None;
                     self.route = None;
+                    if let Some(g) = &self.group {
+                        g.publish(None);
+                    }
                     if self.status == Status::Tracking {
                         self.status = Status::Waiting;
                     }
@@ -464,6 +477,7 @@ impl Overlay {
         let only_in_game_changed = new.only_in_game != self.config.only_in_game;
         let output = if new.output.is_empty() { self.layer_output.clone() } else { new.output.clone() };
         self.config = new;
+        self.update_group();
         if only_in_game_changed {
             self.update_menu();
         }
@@ -471,6 +485,48 @@ impl Overlay {
             self.create_layer(&output);
         }
         self.dirty = true;
+    }
+
+    /// Starts, restarts (other code, name, colour) or stops the group connection.
+    fn update_group(&mut self) {
+        let verbose = std::env::args().any(|a| a == "--verbose" || a == "-v");
+        let wanted = self.config.group_settings(verbose);
+        if self.group.as_ref().map(|g| &g.settings) == wanted.as_ref() {
+            return;
+        }
+        self.group = None;
+        self.renderer.group.clear();
+        self.renderer.group_status = None;
+        if let Some(settings) = wanted {
+            eprintln!("group: joining with code {}…", settings.code.chars().take(2).collect::<String>());
+            let flag = self.group_changed.clone();
+            let group = crate::group::Group::start(settings, Arc::new(move || flag.store(true, Ordering::SeqCst)));
+            if let Some(p) = self.player {
+                group.publish(Some(p));
+            }
+            self.renderer.group_status = Some(group.status().label());
+            self.group = Some(group);
+        } else {
+            eprintln!("group: off");
+        }
+        self.dirty = true;
+        if let Some(m) = &mut self.full_map {
+            m.dirty = true;
+        }
+    }
+
+    /// Takes the latest members and status from the group's network thread.
+    fn refresh_group(&mut self) {
+        if !self.group_changed.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let Some(group) = &self.group else { return };
+        self.renderer.group = group.members();
+        self.renderer.group_status = Some(group.status().label());
+        self.dirty = true;
+        if let Some(m) = &mut self.full_map {
+            m.dirty = true;
+        }
     }
 
     /// pacman replaced our executable: start the new version (after the file
@@ -542,6 +598,7 @@ impl Overlay {
             }
             self.stats = Stats::new();
         }
+        self.refresh_group();
         if let Some(a) = &self.animation {
             let t = (a.start.elapsed().as_secs_f64() / a.duration.as_secs_f64()).min(1.0);
             self.shown = Some(lerp(&a.from, &a.to, t));

@@ -55,10 +55,11 @@ enum Page {
     Minimap,
     Map,
     Keys,
+    Group,
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::General, Page::Minimap, Page::Map, Page::Keys];
+    const ALL: [Page; 5] = [Page::General, Page::Minimap, Page::Map, Page::Keys, Page::Group];
 
     fn title(self) -> &'static str {
         match self {
@@ -66,6 +67,7 @@ impl Page {
             Page::Minimap => "Minimap",
             Page::Map => "Große Karte",
             Page::Keys => "Tasten",
+            Page::Group => "Gruppe",
         }
     }
 }
@@ -459,6 +461,61 @@ impl SettingsApp {
     }
 }
 
+impl SettingsApp {
+    fn group(&mut self, ui: &mut egui::Ui) {
+        ui.label(muted(
+            "Alle mit demselben Gruppencode sehen sich auf Minimap und großer Karte. Ohne eigenen Server: \
+             die Mitglieder finden sich über das BitTorrent-DHT und verbinden sich direkt miteinander.",
+            14.0,
+        ));
+        section(ui, "Gruppe", |ui| {
+            row(ui, "Position mit der Gruppe teilen", None, |ui| toggle(ui, &mut self.config.group_enabled));
+            separator(ui);
+            row(ui, "Dein Name", Some("So sehen dich die anderen auf der Karte"), |ui| {
+                ui.add_sized([220.0, 30.0], egui::TextEdit::singleline(&mut self.config.group_name).char_limit(24).hint_text("z. B. h3adbang3r"))
+            });
+            separator(ui);
+            row(ui, "Gruppencode", Some("Erstelle einen neuen Code und schick ihn deinen Mitspielern, oder trag ihren ein."), |ui| {
+                if button(ui, "Neu", false, true) {
+                    self.config.group_code = crate::group::new_code();
+                }
+                if button(ui, "Kopieren", false, !self.config.group_code.is_empty()) {
+                    ui.ctx().copy_text(self.config.group_code.clone());
+                    self.message = "Gruppencode kopiert.".into();
+                }
+                ui.add_sized([170.0, 30.0], egui::TextEdit::singleline(&mut self.config.group_code).char_limit(64).hint_text("XXXXX-XXXXX"))
+            });
+            if self.config.group_enabled && !crate::group::code_valid(&self.config.group_code) {
+                ui.label(egui::RichText::new("Der Gruppencode braucht mindestens 8 Buchstaben oder Ziffern.").size(13.0).color(AMBER));
+            }
+            separator(ui);
+            row(ui, "Deine Farbe", None, |ui| {
+                let current = crate::group::parse_color(&self.config.group_color);
+                for c in crate::group::PALETTE.iter().rev() {
+                    let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+                    let color = egui::Color32::from_rgb(c[0], c[1], c[2]);
+                    ui.painter().circle_filled(rect.center(), 10.0, color);
+                    if current == Some(*c) {
+                        ui.painter().circle_stroke(rect.center(), 11.5, egui::Stroke::new(2.0, INK));
+                    }
+                    if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        self.config.group_color = crate::group::format_color(*c);
+                    }
+                }
+                let auto = ui.selectable_label(current.is_none(), "Auto");
+                if auto.clicked() {
+                    self.config.group_color.clear();
+                }
+            });
+        });
+        section(ui, "Erweitert", |ui| {
+            row(ui, "Eigener Relay-Server", Some("Nur nötig, wenn die öffentlichen Relays nicht gehen: URL eines eigenen iroh-relay. Alle Mitglieder brauchen dieselbe."), |ui| {
+                ui.add_sized([300.0, 30.0], egui::TextEdit::singleline(&mut self.config.group_relay).hint_text("leer = öffentliche Relays"))
+            });
+        });
+    }
+}
+
 impl eframe::App for SettingsApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if !self.styled {
@@ -559,6 +616,7 @@ impl eframe::App for SettingsApp {
                         Page::Minimap => self.minimap(ui),
                         Page::Map => self.map(ui),
                         Page::Keys => self.keys(ui),
+                        Page::Group => self.group(ui),
                     }
                     ui.add_space(12.0);
                 });
@@ -596,6 +654,7 @@ pub fn run(page: Option<&str>) -> Result<()> {
             Some("minimap") => Page::Minimap,
             Some("map") => Page::Map,
             Some("keys") => Page::Keys,
+            Some("group") => Page::Group,
             _ => Page::General,
         },
         styled: false,

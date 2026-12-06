@@ -1,6 +1,6 @@
 [package]
 name = "scum-minimap"
-version = "0.3.13"
+version = "0.4.0"
 edition = "2024"
 description = "Native SCUM minimap overlay for Linux (KDE Plasma / Wayland)"
 license = "MIT"
@@ -24,6 +24,12 @@ wayland-client = "0.31"
 x11rb = { version = "0.13", features = ["xtest"] }
 wl-clipboard-rs = "0.9.5"
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+iroh = "1.6"
+pkarr = "9"
+blake3 = "1.8.9"
+getrandom = "0.3"
+serde_json = "1.0.156"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 
 [profile.release]
 lto = "thin"

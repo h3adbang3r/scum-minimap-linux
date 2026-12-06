@@ -2,6 +2,7 @@ mod config;
 mod data;
 mod focus;
 mod game_state;
+mod group;
 mod fullmap;
 mod mapui;
 mod nav;
@@ -21,9 +22,11 @@ const HELP: &str = "scum-minimap – native SCUM minimap overlay for Linux (KDE 
 Usage:
   scum-minimap [--verbose]        start the overlay
   scum-minimap launch %command%   Steam launch option: starts the overlay with SCUM and stops it afterwards
-  scum-minimap settings [PAGE]    open the settings window (PAGE: general, minimap, map, keys)
+  scum-minimap settings [PAGE]    open the settings window (PAGE: general, minimap, map, keys, group)
   scum-minimap doctor             check permissions, data and desktop support
   scum-minimap clipboard          show what the clipboard currently holds (debugging)
+  scum-minimap group [CODE] [NAME] [POSITION]
+                                  join a group without SCUM and list its members (testing)
   scum-minimap render-test POS OUT.png [METRES] [rotate]
 
 Config: ~/.config/scum-minimap/config.toml (created on first start)";
@@ -36,6 +39,7 @@ fn main() -> ExitCode {
         Some("doctor") => doctor(),
         Some("settings") | Some("config") => settings::run(args.get(2).map(String::as_str)),
         Some("clipboard") => clipboard(),
+        Some("group") => group_cli(&args[2..]),
         Some("render-test") => render_test(&args[2..]),
         Some("-h") | Some("--help") | Some("help") => {
             println!("{HELP}");
@@ -135,6 +139,44 @@ fn launch(command: &[String]) -> Result<()> {
         std::process::exit(status.code().unwrap_or(1));
     }
     Ok(())
+}
+
+/// `group [code] [name] [position]`: joins like the overlay does and prints the members.
+fn group_cli(args: &[String]) -> Result<()> {
+    let config = config::Config::load()?;
+    let code = args.first().cloned().unwrap_or_else(|| config.group_code.clone());
+    anyhow::ensure!(group::code_valid(&code), "group code missing or shorter than 8 letters/digits");
+    let name = args.get(1).cloned().unwrap_or_else(|| if config.group_name.is_empty() { "Test".into() } else { config.group_name.clone() });
+    let settings = group::Settings {
+        code,
+        name,
+        color: group::parse_color(&config.group_color),
+        relay: config.group_relay.trim().to_string(),
+        verbose: true,
+    };
+    let g = group::Group::start(settings, Arc::new(|| {}));
+    if let Some(text) = args.get(2) {
+        g.publish(Some(data::Position::parse(text).context("invalid position, expected {X=.. Y=.. Z=..|P=.. Y=.. R=..}")?));
+    }
+    let mut last = String::new();
+    loop {
+        let mut out = g.status().label();
+        for m in g.members() {
+            let place = match m.position {
+                Some(p) => {
+                    let (mx, my) = p.map_point();
+                    format!("{} (X {:.0} Y {:.0})", data::sector(mx, my), p.x / 100.0, p.y / 100.0)
+                }
+                None => "nicht im Spiel".into(),
+            };
+            out.push_str(&format!("\n  {} {}{}", m.name, place, if m.stale { " – keine Verbindung" } else { "" }));
+        }
+        if out != last {
+            println!("{out}");
+            last = out;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }
 
 fn clipboard() -> Result<()> {
@@ -246,6 +288,23 @@ fn render_test(args: &[String]) -> Result<()> {
     let config = config::Config::default();
     let pos = data::Position::parse(args.first().context("position text missing")?).context("invalid position")?;
     let mut r = render::Renderer::new(&config.data_dir(), config.size, &config.poi_sections)?;
+    // Optional group members for screenshots: SCUM_MINIMAP_TEST_GROUP="Name=x,y,yaw;Name2=x,y,yaw" (world units).
+    if let Ok(list) = std::env::var("SCUM_MINIMAP_TEST_GROUP") {
+        for (i, item) in list.split(';').enumerate() {
+            let Some((name, rest)) = item.split_once('=') else { continue };
+            let v: Vec<f64> = rest.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+            if v.len() < 3 {
+                continue;
+            }
+            r.group.push(group::Member {
+                name: name.into(),
+                color: group::PALETTE[i % group::PALETTE.len()],
+                position: Some(data::Position { x: v[0], y: v[1], z: 0.0, yaw: v[2] }),
+                stale: name.ends_with('?'),
+            });
+        }
+        r.group_status = Some(group::Status::Connected(r.group.len()).label());
+    }
     let status = render::Status::Tracking;
     // Optional target for screenshots: SCUM_MINIMAP_TEST_TARGET="0.94,0.37".
     let target = std::env::var("SCUM_MINIMAP_TEST_TARGET").ok().and_then(|t| {

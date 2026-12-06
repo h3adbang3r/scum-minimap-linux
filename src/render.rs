@@ -57,6 +57,10 @@ pub struct Renderer {
     font: fontdue::Font,
     sections: HashSet<String>,
     pub size: u32,
+    /// Other group members, drawn on the minimap and the full map.
+    pub group: Vec<crate::group::Member>,
+    /// Group status line for the full map (None: group off).
+    pub group_status: Option<String>,
 }
 
 impl Renderer {
@@ -69,7 +73,7 @@ impl Renderer {
             *counts.entry(m.category).or_insert(0) += 1;
         }
         let names_de = crate::data::load_category_names(data);
-        Ok(Renderer { tiles, pois, counts, names_de, font, sections: sections.iter().cloned().collect(), size: size.max(120) })
+        Ok(Renderer { tiles, pois, counts, names_de, font, sections: sections.iter().cloned().collect(), size: size.max(120), group: Vec::new(), group_status: None })
     }
 
     pub fn set_options(&mut self, size: u32, sections: &[String]) {
@@ -114,6 +118,22 @@ impl Renderer {
                     draw_target(&mut pm, t.x, t.y, 1.0);
                 }
             }
+            // Group members: inside the circle as arrows, outside as markers on the ring.
+            let mut outside = Vec::new();
+            for m in &self.group {
+                let Some(mp) = m.position else { continue };
+                let (gx, gy) = mp.map_point();
+                let mut p = tiny_skia::Point::from_xy(((gx - mx) * px_per_map) as f32, ((gy - my) * px_per_map) as f32);
+                tf.map_point(&mut p);
+                let (dx, dy) = (p.x - cx, p.y - cy);
+                if (dx * dx + dy * dy).sqrt() < radius - 10.0 {
+                    let (mhx, mhy) = mp.heading();
+                    let heading = mhy.atan2(mhx).to_degrees() as f32 + rotation;
+                    self.draw_member(&mut pm, p.x, p.y, heading, m, 0.85, Some(&mask));
+                } else {
+                    outside.push((dy.atan2(dx), m));
+                }
+            }
             draw_player(&mut pm, cx, cy, if frame.rotate { -90.0 } else { heading_deg });
             if frame.rotate {
                 self.draw_north(&mut pm, rotation, cx, cy, radius);
@@ -134,6 +154,10 @@ impl Renderer {
                     let (ex, ey) = (cx + angle.cos() * (radius - 9.0), cy + angle.sin() * (radius - 9.0));
                     draw_edge_arrow(&mut pm, ex, ey, angle.to_degrees());
                 }
+            }
+            for (angle, m) in outside {
+                let (ex, ey) = (cx + angle.cos() * (radius - 7.0), cy + angle.sin() * (radius - 7.0));
+                draw_member_edge(&mut pm, ex, ey, member_color(m));
             }
         } else {
             let mut stroke = Stroke::default();
@@ -312,6 +336,16 @@ impl Renderer {
             }
         }
 
+        for m in &self.group {
+            let Some(mp) = m.position else { continue };
+            let (gx, gy) = mp.map_point();
+            let (sx, sy) = to_screen(gx, gy);
+            if sx < map_w as f32 {
+                let (mhx, mhy) = mp.heading();
+                self.draw_member(&mut pm, sx, sy, mhy.atan2(mhx).to_degrees() as f32, m, 1.0, Some(&clip));
+            }
+        }
+
         if let Some(p) = position {
             let (px, py) = p.map_point();
             let (sx, sy) = to_screen(px, py);
@@ -337,8 +371,77 @@ impl Renderer {
         if let Some(nav) = nav {
             self.draw_target_card(&mut pm, ui, map_w, h, nav);
         }
+        self.draw_group_card(&mut pm, h, position);
         self.draw_sidebar(&mut pm, ui, map_w, w, h, position, view, map_key);
         pm
+    }
+
+    /// A group member: arrow in their colour with their name below.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_member(&self, pm: &mut Pixmap, x: f32, y: f32, heading_deg: f32, m: &crate::group::Member, scale: f32, mask: Option<&Mask>) {
+        let c = member_color(m);
+        let tf = Transform::from_translate(x, y).pre_rotate(heading_deg).pre_scale(scale, scale);
+        let mut pb = PathBuilder::new();
+        pb.move_to(10.0, 0.0);
+        pb.line_to(-6.5, -7.0);
+        pb.line_to(-2.5, 0.0);
+        pb.line_to(-6.5, 7.0);
+        pb.close();
+        if let Some(p) = pb.finish() {
+            pm.fill_path(&p, &paint(Color::from_rgba8(c[0], c[1], c[2], 255)), FillRule::Winding, tf, mask);
+            let s = Stroke { width: 1.5, ..Stroke::default() };
+            pm.stroke_path(&p, &paint(Color::from_rgba8(10, 12, 14, 255)), &s, tf, mask);
+        }
+        let px = 12.0 * scale.max(0.9);
+        let w = self.text_width(&m.name, px);
+        self.draw_text(pm, &m.name, x - w / 2.0, y + 13.0 * scale + px, px, c, mask);
+    }
+
+    /// Group status and members with distance, bottom left of the full map.
+    fn draw_group_card(&self, pm: &mut Pixmap, h: u32, position: Option<Position>) {
+        let Some(status) = &self.group_status else { return };
+        let rows: Vec<(String, [u8; 3])> = self
+            .group
+            .iter()
+            .map(|m| {
+                let detail = match (m.position, position) {
+                    _ if m.stale => "keine Verbindung".to_string(),
+                    (Some(theirs), Some(mine)) => {
+                        let (ax, ay) = theirs.map_point();
+                        let (bx, by) = mine.map_point();
+                        format!("{}  ·  {}", sector(ax, ay), format_distance(crate::nav::metres((ax as f32, ay as f32), (bx as f32, by as f32))))
+                    }
+                    (Some(theirs), None) => {
+                        let (ax, ay) = theirs.map_point();
+                        sector(ax, ay)
+                    }
+                    (None, _) => "nicht im Spiel".to_string(),
+                };
+                (format!("{}  ·  {detail}", m.name), member_color(m))
+            })
+            .collect();
+        let s = crate::mapui::scale(h);
+        let px = 14.0 * s;
+        let width = rows
+            .iter()
+            .map(|r| self.text_width(&r.0, px) + 34.0 * s)
+            .fold(self.text_width(status, px) + 24.0 * s, f32::max)
+            .max(220.0 * s);
+        let row_h = 22.0 * s;
+        let height = 36.0 * s + rows.len() as f32 * row_h;
+        // Above the zoom/opacity bar (bottom left, 72 px high incl. margin).
+        let (x, y) = (20.0 * s, h as f32 - 84.0 * s - height);
+        if let Some(r) = Rect::from_xywh(x, y, width, height) {
+            crate::mapui::card(pm, r, crate::mapui::SURFACE, crate::mapui::BORDER, 9.0 * s, None);
+        }
+        self.draw_text(pm, status, x + 12.0 * s, y + 23.0 * s, px, [233, 238, 242], None);
+        for (i, (text, c)) in rows.iter().enumerate() {
+            let ry = y + 34.0 * s + i as f32 * row_h;
+            if let Some(dot) = PathBuilder::from_circle(x + 18.0 * s, ry + 10.0 * s, 5.0 * s) {
+                pm.fill_path(&dot, &paint(Color::from_rgba8(c[0], c[1], c[2], 255)), FillRule::Winding, Transform::identity(), None);
+            }
+            self.draw_text(pm, text, x + 30.0 * s, ry + 15.0 * s, px, [210, 216, 222], None);
+        }
     }
 
     fn draw_north(&self, pm: &mut Pixmap, rotation: f32, cx: f32, cy: f32, radius: f32) {
@@ -507,6 +610,26 @@ fn draw_edge_arrow(pm: &mut Pixmap, x: f32, y: f32, angle_deg: f32) {
         pm.fill_path(&p, &paint(Color::from_rgba8(ROUTE[0], ROUTE[1], ROUTE[2], 255)), FillRule::Winding, tf, None);
         let s = Stroke { width: 1.5, ..Stroke::default() };
         pm.stroke_path(&p, &paint(Color::from_rgba8(8, 20, 34, 255)), &s, tf, None);
+    }
+}
+
+/// Member colour, greyed out while they are silent.
+fn member_color(m: &crate::group::Member) -> [u8; 3] {
+    if m.stale {
+        let [r, g, b] = m.color;
+        let grey = ((r as u32 + g as u32 + b as u32) / 3) as u8;
+        [grey / 2 + 50, grey / 2 + 50, grey / 2 + 50]
+    } else {
+        m.color
+    }
+}
+
+/// Group member outside the minimap: a dot in their colour on the ring.
+fn draw_member_edge(pm: &mut Pixmap, x: f32, y: f32, c: [u8; 3]) {
+    if let Some(dot) = PathBuilder::from_circle(x, y, 5.0) {
+        pm.fill_path(&dot, &paint(Color::from_rgba8(c[0], c[1], c[2], 255)), FillRule::Winding, Transform::identity(), None);
+        let s = Stroke { width: 1.5, ..Stroke::default() };
+        pm.stroke_path(&dot, &paint(Color::from_rgba8(10, 12, 14, 255)), &s, Transform::identity(), None);
     }
 }
 
