@@ -1,6 +1,6 @@
 # Maintainer: h3adbang3r
 pkgname=scum-minimap
-pkgver=0.4.1
+pkgver=0.4.2
 pkgrel=1
 pkgdesc='Native SCUM minimap overlay for Linux (KDE Plasma / Wayland)'
 arch=(x86_64)
@@ -10,6 +10,9 @@ depends=(gcc-libs glibc fontconfig wayland libxkbcommon libglvnd)
 makedepends=(cargo git)
 optdepends=('ttf-dejavu: fallback font')
 install=scum-minimap.install
+# CachyOS' makepkg.conf enables cross-language LTO for Rust, which breaks C
+# libraries bundled by crates (missing symbols at link); Cargo.toml has its own LTO.
+options=(!lto)
 # Map tiles, POIs and fonts come from the original Windows MiniMap at a fixed commit.
 _datacommit=8f3ac6bb8085d2794449967e295eff7226a823aa
 # makepkg would rewrite pkgver in this file if it had a pkgver() function, which
