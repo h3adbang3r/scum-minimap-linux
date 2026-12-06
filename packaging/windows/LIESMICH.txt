@@ -1,0 +1,45 @@
+SCUM MiniMap für Windows
+========================
+
+Native Minimap für SCUM, gleicher Code wie die Linux-Version, ohne .NET.
+Nur für den privaten Gebrauch: Karte, POIs und Schrift stammen aus
+Mike-Rafone-SCUM/MiniMap und haben keine Lizenz zur Weitergabe.
+
+Einrichtung
+-----------
+1. Den Ordner "scum-minimap" irgendwohin entpacken, z. B. C:\Spiele\scum-minimap.
+   Der Unterordner "data" muss neben scum-minimap.exe bleiben.
+2. In SCUM unter Grafik den Anzeigemodus "Randloses Fenster" (oder "Fenster")
+   wählen. Über echtem Vollbild kann Windows nichts einblenden.
+3. In SCUM unter Steuerung "Copy Location" auf F11 legen.
+4. Starten, eine der beiden Arten:
+   - scum-minimap.exe doppelklicken (vor oder nach SCUM). Sie beendet sich,
+     wenn SCUM beendet wird.
+   - oder in Steam: SCUM > Eigenschaften > Allgemein > Startoptionen:
+       "C:\Spiele\scum-minimap\scum-minimap.exe" launch %command%
+     Dann startet und endet die Minimap mit dem Spiel.
+
+Windows SmartScreen warnt beim ersten Start, weil das Programm nicht signiert
+ist: "Weitere Informationen" > "Trotzdem ausführen".
+
+Einstellungen
+-------------
+Läuft die Minimap schon, öffnet ein weiterer Doppelklick auf scum-minimap.exe
+das Einstellungsfenster. Auf der großen Karte geht es über "Einstellungen …".
+
+Tasten (Standard)
+-----------------
+F10            Minimap ein/aus
+Num + / Num -  hinein/heraus zoomen
+M              große Karte auf/zu
+Esc            große Karte schließen
+T              Chat offen: Position pausiert bis Enter oder Esc
+Rechtsklick    auf der großen Karte: Ziel setzen (Navigation)
+
+Dateien
+-------
+Einstellungen: %APPDATA%\scum-minimap\config.toml
+Protokoll:     %LOCALAPPDATA%\scum-minimap\scum-minimap.log
+
+Prüfen, ob alles gefunden wird (in einer Eingabeaufforderung im Ordner):
+    scum-minimap.exe doctor

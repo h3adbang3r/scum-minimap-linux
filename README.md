@@ -15,6 +15,27 @@ für Windows; Karte, POIs und Schrift stammen beim Bauen aus diesem Projekt.
 | Ist SCUM aktiv? | kleines KWin-Skript meldet das aktive Fenster über D-Bus |
 | Hotkeys, Chat-Pause | liest die Tastaturen über evdev (Gruppe `input`) |
 
+## Windows
+
+Derselbe Code baut auch für Windows (ohne .NET): GitHub Actions erstellt bei jedem Push ein
+Zip mit `scum-minimap.exe` und den Kartendaten. Es liegt unter **Actions → Build → (Lauf) →
+Artifacts → scum-minimap-windows-…** und ist nur für Mitglieder dieses privaten Repos sichtbar;
+die Kartendaten dürfen nicht öffentlich weitergegeben werden. Einrichtung steht in
+[`packaging/windows/LIESMICH.txt`](packaging/windows/LIESMICH.txt), das auch im Zip liegt.
+
+| Aufgabe | Windows |
+|---|---|
+| Overlay | zwei *layered* Fenster, immer oben; die Minimap lässt alle Klicks durch, die große Karte nimmt die Maus, aber nie den Fokus. SCUM muss im Modus *Randloses Fenster* laufen |
+| Position | Copy Location → Win32-Zwischenablage (neue Sequenznummer = SCUM hat geantwortet) |
+| Copy-Taste drücken | `SendInput` mit Scancode, nur solange SCUM aktiv ist |
+| Ist SCUM aktiv? | Vordergrundfenster gehört zu `SCUM.exe` / `SCUM-Win64-Shipping.exe` |
+| Hotkeys, Chat-Pause | Low-Level-Tastatur-Hook (liest nur mit, schluckt keine Taste) |
+| Hauptmenü | `%LOCALAPPDATA%\SCUM\Saved\Logs\SCUM.log` |
+
+Gemeinsam für beide Systeme sind `app.rs` (Verhalten), `mapctl.rs` (große Karte), Zeichnen,
+Daten, Navigation und Einstellungsfenster; Linux-Teile liegen in `linux.rs` und den
+Wayland-/evdev-Modulen, Windows-Teile in `src/win/`.
+
 ## Installation (Arch / CachyOS)
 
 ```bash
