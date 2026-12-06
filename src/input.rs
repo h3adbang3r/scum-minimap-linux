@@ -4,6 +4,7 @@
 use crate::config::Config;
 use crate::data::Position;
 use crate::overlay::AppEvent;
+use crate::typing;
 use anyhow::{Context, Result};
 use calloop::channel::Sender;
 use evdev::{uinput::VirtualDevice, AttributeSet, EventType, InputEvent, KeyCode, RelativeAxisCode};
@@ -572,6 +573,7 @@ pub fn start_keyboard_watch(config: &Config, shared: &Shared, tx: Sender<AppEven
     let zoom_in = optional_key(&config.zoom_in_key)?;
     let zoom_out = optional_key(&config.zoom_out_key)?;
     let map = optional_key(&config.map_key)?;
+    let guard_map = config.map_typing_guard && map.is_some_and(is_text_key);
     let chat_open: Vec<KeyCode> = config.chat_keys.iter().map(|k| key(k)).collect::<Result<_>>()?;
     let mut count = 0;
     for (path, mut device) in evdev::enumerate() {
@@ -593,6 +595,9 @@ pub fn start_keyboard_watch(config: &Config, shared: &Shared, tx: Sender<AppEven
                         continue;
                     }
                     let k = KeyCode(ev.code());
+                    if is_text_key(k) && Some(k) != map {
+                        typing::text_key();
+                    }
                     // Main menu (minimap hidden there): typing a server name is no hotkey.
                     let in_game = focused.load(Ordering::SeqCst) && !menu.load(Ordering::SeqCst);
                     if chat.load(Ordering::SeqCst) {
@@ -616,7 +621,22 @@ pub fn start_keyboard_watch(config: &Config, shared: &Shared, tx: Sender<AppEven
                         enabled.store(now, Ordering::SeqCst);
                         let _ = tx.send(AppEvent::Toggle);
                     } else if Some(k) == map {
-                        let _ = tx.send(AppEvent::ToggleMap);
+                        if !guard_map {
+                            let _ = tx.send(AppEvent::ToggleMap);
+                        } else if let Some(pressed) = typing::map_key_allowed() {
+                            // Wait a moment: a letter right after it means a word is being typed.
+                            let tx = tx.clone();
+                            thread::spawn(move || {
+                                thread::sleep(typing::AFTER);
+                                if typing::quiet_since(pressed) {
+                                    let _ = tx.send(AppEvent::ToggleMap);
+                                } else {
+                                    eprintln!("map key: ignored, a letter followed (typing)");
+                                }
+                            });
+                        } else {
+                            eprintln!("map key: ignored, a letter came just before (typing)");
+                        }
                     } else if k == KeyCode::KEY_ESC {
                         let _ = tx.send(AppEvent::CloseMap);
                     } else if Some(k) == zoom_in {
@@ -629,6 +649,23 @@ pub fn start_keyboard_watch(config: &Config, shared: &Shared, tx: Sender<AppEven
         });
     }
     Ok(count)
+}
+
+/// Keys that put text into a chat or search field.
+fn is_text_key(k: KeyCode) -> bool {
+    use KeyCode as K;
+    let letters = [
+        K::KEY_A, K::KEY_B, K::KEY_C, K::KEY_D, K::KEY_E, K::KEY_F, K::KEY_G, K::KEY_H, K::KEY_I, K::KEY_J, K::KEY_K,
+        K::KEY_L, K::KEY_M, K::KEY_N, K::KEY_O, K::KEY_P, K::KEY_Q, K::KEY_R, K::KEY_S, K::KEY_T, K::KEY_U, K::KEY_V,
+        K::KEY_W, K::KEY_X, K::KEY_Y, K::KEY_Z,
+    ];
+    let others = [
+        K::KEY_1, K::KEY_2, K::KEY_3, K::KEY_4, K::KEY_5, K::KEY_6, K::KEY_7, K::KEY_8, K::KEY_9, K::KEY_0,
+        K::KEY_SPACE, K::KEY_BACKSPACE, K::KEY_MINUS, K::KEY_EQUAL, K::KEY_LEFTBRACE, K::KEY_RIGHTBRACE,
+        K::KEY_SEMICOLON, K::KEY_APOSTROPHE, K::KEY_GRAVE, K::KEY_BACKSLASH, K::KEY_COMMA, K::KEY_DOT, K::KEY_SLASH,
+        K::KEY_102ND,
+    ];
+    letters.contains(&k) || others.contains(&k)
 }
 
 /// Watches mice (read-only) for wheel turns. KWin does not hand wheel events
@@ -663,5 +700,20 @@ mod tests {
         assert_eq!(super::key("F11").unwrap(), evdev::KeyCode::KEY_F11);
         assert_eq!(super::key("KEY_KPPLUS").unwrap(), evdev::KeyCode::KEY_KPPLUS);
         assert!(super::key("NOPE").is_err());
+    }
+
+    #[test]
+    fn text_keys() {
+        use evdev::KeyCode as K;
+        assert!(super::is_text_key(K::KEY_M) && super::is_text_key(K::KEY_SPACE) && super::is_text_key(K::KEY_7));
+        assert!(!super::is_text_key(K::KEY_F10) && !super::is_text_key(K::KEY_ENTER) && !super::is_text_key(K::KEY_LEFTSHIFT));
+    }
+
+    #[test]
+    fn typing_guard() {
+        use crate::typing::allowed;
+        assert!(allowed(0, 5));
+        assert!(!allowed(1000, 1200));
+        assert!(allowed(1000, 1500));
     }
 }

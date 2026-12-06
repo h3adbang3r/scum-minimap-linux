@@ -1,6 +1,6 @@
 [package]
 name = "scum-minimap"
-version = "0.3.13"
+version = "0.3.14"
 edition = "2024"
 description = "Native SCUM minimap overlay for Linux (KDE Plasma / Wayland)"
 license = "MIT"
