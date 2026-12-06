@@ -135,15 +135,17 @@ fn row<R>(ui: &mut egui::Ui, label: &str, hint: Option<&str>, control: impl FnOn
     let mut out = None;
     ui.horizontal(|ui| {
         ui.set_min_height(40.0);
-        ui.vertical(|ui| {
-            ui.add_space(if hint.is_some() { 4.0 } else { 10.0 });
-            ui.label(egui::RichText::new(label).size(16.0).color(INK));
-            if let Some(hint) = hint {
-                ui.label(muted(hint, 13.0));
-            }
-        });
+        // Controls first (from the right), then the text wraps in the space left of them.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             out = Some(control(ui));
+            ui.add_space(16.0);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.add_space(if hint.is_some() { 4.0 } else { 10.0 });
+                ui.add(egui::Label::new(egui::RichText::new(label).size(16.0).color(INK)).wrap());
+                if let Some(hint) = hint {
+                    ui.add(egui::Label::new(muted(hint, 13.0)).wrap());
+                }
+            });
         });
     });
     out.expect("row control")
