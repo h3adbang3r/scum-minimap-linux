@@ -1,0 +1,89 @@
+name: Build
+
+# The Windows zip is kept as a private workflow artifact of this private
+# repository, never as a public release: the map data comes from
+# Mike-Rafone-SCUM/MiniMap, which has no license (private use only).
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  # Map tiles, POIs, roads and fonts from the original MiniMap (same commit as packaging/arch/PKGBUILD).
+  DATA_COMMIT: 8f3ac6bb8085d2794449967e295eff7226a823aa
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --release
+      - run: cargo build --locked --release
+
+      - name: Package with map data
+        shell: bash
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          curl -fsSL "https://github.com/Mike-Rafone-SCUM/MiniMap/archive/$DATA_COMMIT.tar.gz" | tar xz
+          res="MiniMap-$DATA_COMMIT/resources"
+          out=dist/scum-minimap
+          mkdir -p "$out/data/fonts"
+          cp target/release/scum-minimap.exe "$out/"
+          cp "$res"/{map-tiles.bin,scummap.bin,map-object-names-de.tsv,roads.bin,water-mask.bin} "$out/data/"
+          cp "$res"/fonts/*.ttf "$res/fonts/OFL.txt" "$out/data/fonts/"
+          cp packaging/windows/LIESMICH.txt LICENSE "$out/"
+
+      - name: Smoke test (doctor, clipboard, overlay start, screenshot)
+        shell: pwsh
+        run: |
+          $exe = "dist\scum-minimap\scum-minimap.exe"
+          New-Item -ItemType Directory -Force "$env:APPDATA\scum-minimap" | Out-Null
+          # Shown without SCUM, so the screenshot has a minimap on it.
+          Set-Content "$env:APPDATA\scum-minimap\config.toml" "always_visible = true`nonly_in_game = false`npress_key = false"
+          Start-Process -FilePath $exe -ArgumentList doctor -Wait -NoNewWindow -RedirectStandardOutput doctor.txt
+          Get-Content doctor.txt
+          Set-Clipboard -Value '{X=-238417.141 Y=-366702.906 Z=36428.637|P=356.358978 Y=60.287254 R=0.000000}'
+          Start-Process -FilePath $exe -ArgumentList clipboard -Wait -NoNewWindow -RedirectStandardOutput clipboard.txt
+          Get-Content clipboard.txt
+          if (-not (Select-String -Path clipboard.txt -Pattern 'sector' -Quiet)) { throw "clipboard: no position read" }
+          $p = Start-Process -FilePath $exe -PassThru
+          Start-Sleep -Seconds 8
+          $log = "$env:LOCALAPPDATA\scum-minimap\scum-minimap.log"
+          if ($p.HasExited) { Get-Content $log; throw "overlay exited with $($p.ExitCode)" }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$PWD\smoke-screenshot.png")
+          Stop-Process $p
+          Get-Content $log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scum-minimap-windows-${{ env.VERSION }}
+          path: dist/
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-test-${{ env.VERSION }}
+          path: |
+            smoke-screenshot.png
+            doctor.txt
+            clipboard.txt
+          retention-days: 7

@@ -1,4 +1,4 @@
-//! User configuration in `~/.config/scum-minimap/config.toml`.
+//! User configuration in `~/.config/scum-minimap/config.toml` (Windows: `%APPDATA%\\scum-minimap\\config.toml`).
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -121,6 +121,13 @@ impl Config {
         }
         if let Ok(dir) = std::env::var("SCUM_MINIMAP_DATA") {
             return PathBuf::from(dir);
+        }
+        #[cfg(windows)]
+        {
+            // The zip has the data next to the program.
+            if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("data"))) {
+                return dir;
+            }
         }
         PathBuf::from("/usr/share/scum-minimap")
     }

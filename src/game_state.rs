@@ -227,6 +227,7 @@ pub fn start(tx: EventSender, verbose: bool) {
     });
 }
 
+#[cfg(not(windows))]
 const LOG_IN_PREFIX: &str = "drive_c/users/steamuser/AppData/Local/SCUM/Saved/Logs/SCUM.log";
 
 /// SCUM's log: in the prefix of the running game (STEAM_COMPAT_DATA_PATH
@@ -252,6 +253,7 @@ pub fn log_path() -> Option<PathBuf> {
 }
 
 /// The Steam library folders (the default one and those in libraryfolders.vdf).
+#[cfg(not(windows))]
 pub fn steam_libraries() -> Vec<PathBuf> {
     let Some(home) = dirs::home_dir() else { return Vec::new() };
     let mut libraries = vec![home.join(".local/share/Steam"), home.join(".steam/steam")];
@@ -274,6 +276,7 @@ pub struct GameProcess {
     pub pid: u32,
     pub name: String,
     /// Its Wine prefix (`.../pfx`), from STEAM_COMPAT_DATA_PATH or WINEPREFIX.
+    #[cfg_attr(windows, allow(dead_code))]
     pub prefix: Option<PathBuf>,
 }
 
@@ -341,7 +344,7 @@ pub fn scum_like_processes() -> Vec<String> {
 
 #[cfg(windows)]
 pub fn scum_like_processes() -> Vec<String> {
-    Vec::new()
+    crate::platform::system::scum_like_processes()
 }
 
 /// `Some((name, matched by process name))` when `pid` is SCUM. Under Proton
@@ -383,13 +386,12 @@ fn wine_prefix(pid: u32) -> Option<PathBuf> {
 
 #[cfg(windows)]
 pub fn game_process() -> Option<GameProcess> {
-    None
+    crate::platform::system::game_process().map(|(pid, name)| GameProcess { pid, name, prefix: None })
 }
 
 #[cfg(windows)]
 pub fn game_running() -> bool {
-    // Windows build: query the process list (not implemented yet).
-    true
+    game_process().is_some()
 }
 
 #[cfg(test)]

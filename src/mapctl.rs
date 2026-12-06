@@ -88,10 +88,6 @@ impl MapCtl {
         }
     }
 
-    pub fn size(&self) -> (u32, u32) {
-        (self.width, self.height)
-    }
-
     fn map_width(&self) -> f64 {
         (self.width - mapui::sidebar_width(self.width, self.height)) as f64
     }

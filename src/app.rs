@@ -34,11 +34,13 @@ pub enum AppEvent {
     ToggleMap,
     /// Escape pressed in SCUM: close the full map.
     CloseMap,
-    /// A mouse wheel turned (read from the device, any window).
+    /// A mouse wheel turned (read from the device, any window; Linux only).
+    #[cfg_attr(windows, allow(dead_code))]
     Wheel,
     /// The settings window asked for a restart.
     Restart,
-    /// Copy Location has not reached the clipboard for a while.
+    /// Copy Location has not reached the clipboard for a while (Linux only).
+    #[cfg_attr(windows, allow(dead_code))]
     Stuck,
     /// SCUM's log says main menu or game (`None`: unknown).
     Scene(Option<Scene>),
