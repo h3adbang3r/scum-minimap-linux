@@ -11,6 +11,7 @@ mod outputs;
 mod overlay;
 mod render;
 mod settings;
+mod typing;
 
 use anyhow::{Context, Result};
 use std::process::{Command, ExitCode};

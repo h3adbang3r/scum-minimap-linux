@@ -41,6 +41,9 @@ pub struct Config {
     pub game_classes: Vec<String>,
     /// Key that opens the full map (SCUM's map key).
     pub map_key: String,
+    /// Ignore the map key while typing (chat, search fields): a letter key
+    /// shortly before or after it means text, not the map.
+    pub map_typing_guard: bool,
     /// POI sections drawn on the full map.
     pub map_poi_sections: Vec<String>,
     /// Single categories (scummap.bin ids) hidden on the full map.
@@ -89,6 +92,7 @@ impl Default for Config {
             only_in_game: true,
             game_classes: vec!["steam_app_513710".into(), "scum-win64-shipping.exe".into(), "scum.exe".into()],
             map_key: "KEY_M".into(),
+            map_typing_guard: true,
             map_poi_sections: [
                 "Points of interest", "Outposts", "Bunkers", "Quests", "Buildings", "Vehicles", "Water sources", "Radiation",
                 "Loot containers",

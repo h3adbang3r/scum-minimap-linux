@@ -313,6 +313,7 @@ impl SettingsApp {
                     || self.config.zoom_in_key != self.saved.zoom_in_key
                     || self.config.zoom_out_key != self.saved.zoom_out_key
                     || self.config.map_key != self.saved.map_key
+                    || self.config.map_typing_guard != self.saved.map_typing_guard
                     || self.config.interval_ms != self.saved.interval_ms
                     || self.config.press_key != self.saved.press_key;
                 self.saved = self.config.clone();
@@ -457,6 +458,13 @@ impl SettingsApp {
             row(ui, "Herauszoomen", None, |ui| Self::key_combo(ui, "zout", &mut self.config.zoom_out_key, &self.keys, true));
             separator(ui);
             row(ui, "Große Karte", None, |ui| Self::key_combo(ui, "map", &mut self.config.map_key, &self.keys, true));
+            separator(ui);
+            row(
+                ui,
+                "Karten-Taste beim Tippen ignorieren",
+                Some("Für Chat und Suchfelder: Kommt kurz vor oder nach der Taste ein Buchstabe, öffnet sich die Karte nicht."),
+                |ui| toggle(ui, &mut self.config.map_typing_guard),
+            );
         });
     }
 }
