@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 use tiny_skia::{Color, FillRule, Mask, Path, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
 const BG: [u8; 3] = [14, 17, 20];
-const SURFACE: [u8; 3] = [24, 29, 34];
-const BORDER: [u8; 3] = [46, 56, 66];
+pub(crate) const SURFACE: [u8; 3] = [24, 29, 34];
+pub(crate) const BORDER: [u8; 3] = [46, 56, 66];
 const INK: [u8; 3] = [233, 238, 242];
 const MUTED: [u8; 3] = [150, 160, 170];
 const ACCENT: [u8; 3] = [255, 181, 71];
@@ -185,7 +185,7 @@ fn rounded(r: Rect, radius: f32) -> Option<Path> {
     pb.finish()
 }
 
-fn card(pm: &mut Pixmap, r: Rect, fill: [u8; 3], border: [u8; 3], radius: f32, mask: Option<&Mask>) {
+pub(crate) fn card(pm: &mut Pixmap, r: Rect, fill: [u8; 3], border: [u8; 3], radius: f32, mask: Option<&Mask>) {
     if let Some(p) = rounded(r, radius) {
         pm.fill_path(&p, &paint(rgb(fill)), FillRule::Winding, Transform::identity(), mask);
         let mut s = Stroke::default();

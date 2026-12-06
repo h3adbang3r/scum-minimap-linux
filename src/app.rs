@@ -133,6 +133,10 @@ pub struct App {
     /// Positions received since the platform last asked (for its log).
     pub positions: u32,
     requests: Vec<Request>,
+    /// Position sharing with the group (None: off).
+    group: Option<crate::group::Group>,
+    /// Set by the group's network thread when members changed.
+    group_changed: Arc<AtomicBool>,
 }
 
 const KICK_EVERY: Duration = Duration::from_secs(5);
@@ -147,7 +151,7 @@ impl App {
                 None
             }
         };
-        Ok(App {
+        let mut app = App {
             config_mtime: Config::modified(),
             ticks: 0,
             renderer,
@@ -179,7 +183,11 @@ impl App {
             output: String::new(),
             positions: 0,
             requests: Vec::new(),
-        })
+            group: None,
+            group_changed: Arc::new(AtomicBool::new(false)),
+        };
+        app.update_group();
+        Ok(app)
     }
 
     /// What the platform has to do now.
@@ -217,6 +225,9 @@ impl App {
                     self.status = Status::Tracking;
                 }
                 self.player = Some(p);
+                if let Some(g) = &self.group {
+                    g.publish(Some(p));
+                }
                 self.update_route();
             }
             AppEvent::ChatPaused(true) => self.status = Status::ChatPaused,
@@ -249,6 +260,9 @@ impl App {
                     self.shown = None;
                     self.player = None;
                     self.route = None;
+                    if let Some(g) = &self.group {
+                        g.publish(None);
+                    }
                     if self.status == Status::Tracking {
                         self.status = Status::Waiting;
                     }
@@ -400,6 +414,7 @@ impl App {
         let only_in_game_changed = new.only_in_game != self.config.only_in_game;
         let output = if new.output.is_empty() { self.output.clone() } else { new.output.clone() };
         self.config = new;
+        self.update_group();
         if only_in_game_changed {
             self.update_menu();
         }
@@ -407,6 +422,49 @@ impl App {
             self.requests.push(Request::PlaceMinimap(output));
         }
         self.dirty = true;
+    }
+
+    /// Starts, restarts (other code, name, colour) or stops the group connection.
+    fn update_group(&mut self) {
+        let verbose = std::env::args().any(|a| a == "--verbose" || a == "-v");
+        let wanted = self.config.group_settings(verbose);
+        if self.group.as_ref().map(|g| &g.settings) == wanted.as_ref() {
+            return;
+        }
+        let was_on = self.group.is_some();
+        self.group = None;
+        self.renderer.group.clear();
+        self.renderer.group_status = None;
+        if let Some(settings) = wanted {
+            eprintln!("group: joining");
+            let flag = self.group_changed.clone();
+            let group = crate::group::Group::start(settings, Arc::new(move || flag.store(true, Ordering::SeqCst)));
+            if let Some(p) = self.player {
+                group.publish(Some(p));
+            }
+            self.renderer.group_status = Some(group.status().label());
+            self.group = Some(group);
+        } else if was_on {
+            eprintln!("group: off");
+        }
+        self.dirty = true;
+        if let Some(m) = &mut self.map {
+            m.dirty = true;
+        }
+    }
+
+    /// Takes the latest members and status from the group's network thread.
+    fn refresh_group(&mut self) {
+        if !self.group_changed.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let Some(group) = &self.group else { return };
+        self.renderer.group = group.members();
+        self.renderer.group_status = Some(group.status().label());
+        self.dirty = true;
+        if let Some(m) = &mut self.map {
+            m.dirty = true;
+        }
     }
 
     /// The package manager replaced our executable: start the new version
@@ -450,6 +508,7 @@ impl App {
             self.reload_config();
             self.check_new_version();
         }
+        self.refresh_group();
         if let Some(a) = &self.animation {
             let t = (a.start.elapsed().as_secs_f64() / a.duration.as_secs_f64()).min(1.0);
             self.shown = Some(lerp(&a.from, &a.to, t));

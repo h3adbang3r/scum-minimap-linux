@@ -58,6 +58,16 @@ pub struct Config {
     pub poi_sections: Vec<String>,
     /// Directory with map-tiles.bin, scummap.bin and fonts.
     pub data_dir: String,
+    /// Share positions with a group (peer to peer, see group.rs).
+    pub group_enabled: bool,
+    /// Group code: everyone with the same code is in the same group.
+    pub group_code: String,
+    /// Name shown to the other members.
+    pub group_name: String,
+    /// Own colour "#rrggbb"; empty: automatic.
+    pub group_color: String,
+    /// Own iroh relay server (https://…); empty: public relays.
+    pub group_relay: String,
 }
 
 impl Default for Config {
@@ -95,6 +105,11 @@ impl Default for Config {
             map_opacity: 0.95,
             poi_sections: ["Points of interest", "Outposts", "Bunkers", "Quests"].map(String::from).to_vec(),
             data_dir: String::new(),
+            group_enabled: false,
+            group_code: String::new(),
+            group_name: String::new(),
+            group_color: String::new(),
+            group_relay: String::new(),
         }
     }
 }
@@ -138,6 +153,20 @@ impl Config {
 }
 
 impl Config {
+    /// Group settings, or None while the group is off or the code too short.
+    pub fn group_settings(&self, verbose: bool) -> Option<crate::group::Settings> {
+        if !self.group_enabled || !crate::group::code_valid(&self.group_code) {
+            return None;
+        }
+        Some(crate::group::Settings {
+            code: self.group_code.clone(),
+            name: self.group_name.trim().to_string(),
+            color: crate::group::parse_color(&self.group_color),
+            relay: self.group_relay.trim().to_string(),
+            verbose,
+        })
+    }
+
     pub fn save(&self) -> Result<()> {
         let path = Self::path();
         if let Some(dir) = path.parent() {
