@@ -76,6 +76,30 @@ pub fn optional(name: &str) -> anyhow::Result<Option<u16>> {
     if name.trim().is_empty() { Ok(None) } else { required(name).map(Some) }
 }
 
+/// Keys that put text into a chat or search field (see `typing`).
+pub fn is_text_key(vk: u16) -> bool {
+    let c = vk as u8;
+    (vk < 0x100 && (c.is_ascii_uppercase() || c.is_ascii_digit()))
+        || matches!(
+            vk,
+            km::VK_SPACE
+                | km::VK_BACK
+                | km::VK_OEM_1
+                | km::VK_OEM_2
+                | km::VK_OEM_3
+                | km::VK_OEM_4
+                | km::VK_OEM_5
+                | km::VK_OEM_6
+                | km::VK_OEM_7
+                | km::VK_OEM_8
+                | km::VK_OEM_102
+                | km::VK_OEM_PLUS
+                | km::VK_OEM_MINUS
+                | km::VK_OEM_COMMA
+                | km::VK_OEM_PERIOD
+        )
+}
+
 /// Keys whose scan code needs the "extended" flag when sent.
 pub fn extended(vk: u16) -> bool {
     matches!(
@@ -111,5 +135,9 @@ mod tests {
         assert_eq!(vk("KEY_KP3"), Some(km::VK_NUMPAD3));
         assert_eq!(vk("KEY_KPPLUS"), Some(km::VK_ADD));
         assert_eq!(vk("KEY_NOPE"), None);
+        assert!(is_text_key(b'M' as u16));
+        assert!(is_text_key(km::VK_SPACE));
+        assert!(!is_text_key(km::VK_F11));
+        assert!(!is_text_key(km::VK_ADD));
     }
 }

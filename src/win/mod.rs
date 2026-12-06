@@ -13,6 +13,7 @@ use anyhow::{Context, Result};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_CHAR};
 use windows_sys::Win32::System::Console::{
     AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
 };
@@ -46,9 +47,12 @@ fn log_dir() -> Result<std::path::PathBuf> {
     Ok(dir)
 }
 
-/// Without a console the overlay writes its messages to the log file.
+/// Unless it runs in a terminal window, the overlay writes its messages to
+/// the log file (also when started by Steam or another program).
 fn log_to_file() {
-    if CONSOLE.load(Ordering::SeqCst) {
+    // SAFETY: queries the type of this process's standard error handle.
+    let terminal = CONSOLE.load(Ordering::SeqCst) && unsafe { GetFileType(GetStdHandle(STD_ERROR_HANDLE)) } == FILE_TYPE_CHAR;
+    if terminal {
         return;
     }
     let Ok(file) = log_dir().and_then(|d| Ok(std::fs::File::create(d.join("scum-minimap.log"))?)) else { return };

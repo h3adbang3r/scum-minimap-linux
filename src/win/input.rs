@@ -6,6 +6,7 @@ use super::keys;
 use crate::app::{AppEvent, EventSender, Shared};
 use crate::config::Config;
 use crate::data::Position;
+use crate::typing;
 use anyhow::Result;
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -168,6 +169,8 @@ struct Hotkeys {
     zoom_in: Option<u16>,
     zoom_out: Option<u16>,
     map: Option<u16>,
+    /// Ignore the map key while typing (a letter right before or after it).
+    guard_map: bool,
     chat_open: Vec<u16>,
     chat_since: Instant,
     /// Keys held down, so auto-repeat counts once.
@@ -180,6 +183,9 @@ thread_local! {
 
 impl Hotkeys {
     fn key_down(&mut self, vk: u16) {
+        if keys::is_text_key(vk) && Some(vk) != self.map {
+            typing::text_key();
+        }
         let shared = &self.shared;
         // Main menu (minimap hidden there): typing a server name is no hotkey.
         let in_game = shared.focused.load(Ordering::SeqCst) && !shared.menu.load(Ordering::SeqCst);
@@ -204,7 +210,22 @@ impl Hotkeys {
             shared.enabled.store(now, Ordering::SeqCst);
             let _ = self.tx.send(AppEvent::Toggle);
         } else if k == self.map {
-            let _ = self.tx.send(AppEvent::ToggleMap);
+            if !self.guard_map {
+                let _ = self.tx.send(AppEvent::ToggleMap);
+            } else if let Some(pressed) = typing::map_key_allowed() {
+                // Wait a moment: a letter right after it means a word is being typed.
+                let tx = self.tx.clone();
+                thread::spawn(move || {
+                    thread::sleep(typing::AFTER);
+                    if typing::quiet_since(pressed) {
+                        let _ = tx.send(AppEvent::ToggleMap);
+                    } else {
+                        eprintln!("map key: ignored, a letter followed (typing)");
+                    }
+                });
+            } else {
+                eprintln!("map key: ignored, a letter came just before (typing)");
+            }
         } else if vk == VK_ESCAPE {
             let _ = self.tx.send(AppEvent::CloseMap);
         } else if k == self.zoom_in {
@@ -249,6 +270,7 @@ pub fn start_keyboard_hook(config: &Config, shared: &Shared, tx: EventSender) ->
         zoom_in: keys::optional(&config.zoom_in_key)?,
         zoom_out: keys::optional(&config.zoom_out_key)?,
         map: keys::optional(&config.map_key)?,
+        guard_map: config.map_typing_guard && keys::optional(&config.map_key)?.is_some_and(keys::is_text_key),
         chat_open: config.chat_keys.iter().map(|k| keys::required(k)).collect::<Result<_>>()?,
         chat_since: Instant::now(),
         down: HashSet::new(),

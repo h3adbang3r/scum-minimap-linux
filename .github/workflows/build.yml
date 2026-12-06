@@ -6,7 +6,7 @@ name: Build
 
 on:
   push:
-    branches: [main, "claude/**"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -71,6 +71,13 @@ jobs:
           $bmp.Save("$PWD\smoke-screenshot.png")
           Stop-Process $p
           Get-Content $log
+          # The minimap sits top right (default size 260, margin 24): it must have drawn something there.
+          $colours = @{}
+          for ($x = $b.Width - 260; $x -lt $b.Width - 24; $x += 6) {
+            for ($y = 24; $y -lt 284; $y += 6) { $colours[$bmp.GetPixel($x, $y).ToArgb()] = 1 }
+          }
+          Write-Host "distinct colours in the minimap corner: $($colours.Count)"
+          if ($colours.Count -lt 20) { throw "no minimap visible in the screenshot" }
 
       - uses: actions/upload-artifact@v4
         with:

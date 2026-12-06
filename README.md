@@ -77,7 +77,7 @@ Das Protokoll der Steam-Variante liegt in `~/.local/state/scum-minimap/scum-mini
 |---|---|
 | F10 | Minimap ein/aus |
 | Num + / Num − | hinein/heraus zoomen |
-| M | große Karte auf/zu (zusammen mit SCUMs eigener Karte) |
+| M | große Karte auf/zu (zusammen mit SCUMs eigener Karte); beim Tippen in Chat oder Suchfeld ignoriert |
 | Esc | große Karte schließen |
 | T | Chat geöffnet: Position pausiert bis Enter oder Esc |
 

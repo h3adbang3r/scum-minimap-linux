@@ -10,6 +10,7 @@ mod mapui;
 mod nav;
 mod render;
 mod settings;
+mod typing;
 
 // Linux: Wayland layer shell, KWin, evdev/uinput, X11/Wayland clipboard.
 #[cfg(target_os = "linux")]
