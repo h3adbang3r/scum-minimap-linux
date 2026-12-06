@@ -3,14 +3,12 @@
 
 use crate::config::Config;
 use crate::data::Position;
-use crate::overlay::AppEvent;
+use crate::app::{AppEvent, EventSender, Shared};
 use anyhow::{Context, Result};
-use calloop::channel::Sender;
 use evdev::{uinput::VirtualDevice, AttributeSet, EventType, InputEvent, KeyCode, RelativeAxisCode};
 use std::collections::VecDeque;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -26,16 +24,8 @@ fn optional_key(name: &str) -> Result<Option<KeyCode>> {
     if name.trim().is_empty() { Ok(None) } else { key(name).map(Some) }
 }
 
-pub struct Shared {
-    pub focused: Arc<AtomicBool>,
-    pub chat: Arc<AtomicBool>,
-    pub enabled: Arc<AtomicBool>,
-    /// SCUM sits in its main menu and the minimap is hidden there: no key presses.
-    pub menu: Arc<AtomicBool>,
-}
-
 /// Periodically presses the copy key while SCUM is focused and reads the clipboard.
-pub fn start_copy_loop(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -> Result<()> {
+pub fn start_copy_loop(config: &Config, shared: &Shared, tx: EventSender) -> Result<()> {
     let copy = key(&config.copy_key)?;
     let mut keys = AttributeSet::<KeyCode>::new();
     keys.insert(copy);
@@ -567,7 +557,7 @@ const CLIPBOARD_TIMEOUT: Duration = Duration::from_millis(400);
 pub static CLIPBOARD_STALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Watches all physical keyboards for hotkeys. Needs read access to /dev/input/event*.
-pub fn start_keyboard_watch(config: &Config, shared: &Shared, tx: Sender<AppEvent>) -> Result<usize> {
+pub fn start_keyboard_watch(config: &Config, shared: &Shared, tx: EventSender) -> Result<usize> {
     let toggle = optional_key(&config.toggle_key)?;
     let zoom_in = optional_key(&config.zoom_in_key)?;
     let zoom_out = optional_key(&config.zoom_out_key)?;
@@ -633,7 +623,7 @@ pub fn start_keyboard_watch(config: &Config, shared: &Shared, tx: Sender<AppEven
 
 /// Watches mice (read-only) for wheel turns. KWin does not hand wheel events
 /// to the small SCUM-map hint while SCUM's map is open, so they are read here.
-pub fn start_wheel_watch(tx: Sender<AppEvent>) -> usize {
+pub fn start_wheel_watch(tx: EventSender) -> usize {
     let mut count = 0;
     for (path, mut device) in evdev::enumerate() {
         if !device.supported_relative_axes().is_some_and(|r| r.contains(RelativeAxisCode::REL_WHEEL)) {

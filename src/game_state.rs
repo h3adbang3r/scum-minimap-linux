@@ -5,8 +5,7 @@
 //! (`log_path`) and checking for the game process (`game_running`) differ
 //! between Linux (Proton prefix) and a future Windows build.
 
-use crate::overlay::AppEvent;
-use calloop::channel::Sender;
+use crate::app::{AppEvent, EventSender};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -195,7 +194,7 @@ fn file_id(meta: &std::fs::Metadata) -> FileId {
 }
 
 /// Watches the log in its own thread and reports every change of state.
-pub fn start(tx: Sender<AppEvent>, verbose: bool) {
+pub fn start(tx: EventSender, verbose: bool) {
     std::thread::spawn(move || {
         let mut watch = LogWatch::new();
         let mut last: Option<Option<Scene>> = None;

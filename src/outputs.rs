@@ -9,15 +9,7 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{globals::registry_queue_init, protocol::wl_output, Connection, QueueHandle};
 
-#[derive(Clone, Debug)]
-pub struct Monitor {
-    pub name: String,
-    pub description: String,
-    pub width: i32,
-    pub height: i32,
-    pub x: i32,
-    pub y: i32,
-}
+pub use crate::config::Monitor;
 
 struct Lister {
     registry_state: RegistryState,

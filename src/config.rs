@@ -142,3 +142,15 @@ impl Config {
         std::fs::metadata(Self::path()).and_then(|m| m.modified()).ok()
     }
 }
+
+/// A monitor the minimap can be placed on (settings window).
+#[derive(Clone, Debug)]
+pub struct Monitor {
+    /// Wayland output name (DP-1) or Windows display device (\\.\DISPLAY1).
+    pub name: String,
+    pub description: String,
+    pub width: i32,
+    pub height: i32,
+    pub x: i32,
+    pub y: i32,
+}

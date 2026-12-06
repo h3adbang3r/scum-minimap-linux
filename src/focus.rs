@@ -1,9 +1,8 @@
 //! Detects whether SCUM is the active window. Wayland hides other windows from
 //! normal clients, so a tiny KWin script reports the active window over D-Bus.
 
-use crate::overlay::AppEvent;
+use crate::app::{AppEvent, EventSender};
 use anyhow::{Context, Result};
-use calloop::channel::Sender;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -12,7 +11,7 @@ const SCRIPT_NAME: &str = "scum-minimap-focus";
 const SCRIPT: &str = include_str!("../kwin/focus.js");
 
 struct FocusService {
-    tx: Sender<AppEvent>,
+    tx: EventSender,
     focused: Arc<AtomicBool>,
     classes: Vec<String>,
     verbose: bool,
@@ -55,7 +54,7 @@ pub struct FocusWatcher {
 }
 
 impl FocusWatcher {
-    pub fn start(tx: Sender<AppEvent>, focused: Arc<AtomicBool>, classes: &[String], verbose: bool) -> Result<FocusWatcher> {
+    pub fn start(tx: EventSender, focused: Arc<AtomicBool>, classes: &[String], verbose: bool) -> Result<FocusWatcher> {
         let service = FocusService {
             tx,
             focused,

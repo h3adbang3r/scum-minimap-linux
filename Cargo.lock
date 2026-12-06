@@ -2342,6 +2342,7 @@ dependencies = [
  "tiny-skia",
  "toml",
  "wayland-client",
+ "windows-sys 0.61.2",
  "wl-clipboard-rs",
  "x11rb",
  "zbus",
