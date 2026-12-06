@@ -1,4 +1,4 @@
-//! User configuration in `~/.config/scum-minimap/config.toml`.
+//! User configuration in `~/.config/scum-minimap/config.toml` (Windows: `%APPDATA%\\scum-minimap\\config.toml`).
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -126,6 +126,13 @@ impl Config {
         if let Ok(dir) = std::env::var("SCUM_MINIMAP_DATA") {
             return PathBuf::from(dir);
         }
+        #[cfg(windows)]
+        {
+            // The zip has the data next to the program.
+            if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("data"))) {
+                return dir;
+            }
+        }
         PathBuf::from("/usr/share/scum-minimap")
     }
 }
@@ -145,4 +152,16 @@ impl Config {
     pub fn modified() -> Option<std::time::SystemTime> {
         std::fs::metadata(Self::path()).and_then(|m| m.modified()).ok()
     }
+}
+
+/// A monitor the minimap can be placed on (settings window).
+#[derive(Clone, Debug)]
+pub struct Monitor {
+    /// Wayland output name (DP-1) or Windows display device (\\.\DISPLAY1).
+    pub name: String,
+    pub description: String,
+    pub width: i32,
+    pub height: i32,
+    pub x: i32,
+    pub y: i32,
 }

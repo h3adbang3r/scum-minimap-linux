@@ -2,7 +2,7 @@
 
 use crate::config::Config;
 use crate::data::section_label;
-use crate::outputs::{self, Monitor};
+use crate::config::Monitor;
 use anyhow::Result;
 use eframe::egui;
 
@@ -317,7 +317,7 @@ impl SettingsApp {
                 self.saved = self.config.clone();
                 self.message = if restart {
                     // New keys and interval are read at start: restart the running minimap.
-                    match crate::focus::request_restart() {
+                    match crate::platform::request_restart() {
                         Ok(()) => "Gespeichert. Die Minimap startet mit den neuen Tasten neu.".into(),
                         Err(_) => "Gespeichert. Tasten und Intervall gelten beim nächsten Start der Minimap.".into(),
                     }
@@ -499,7 +499,7 @@ impl eframe::App for SettingsApp {
                         if self.changed() {
                             self.save();
                         }
-                        self.message = match crate::focus::request_restart() {
+                        self.message = match crate::platform::request_restart() {
                             Ok(()) => "Minimap startet neu, mit allen Einstellungen und der installierten Version.".into(),
                             Err(e) => format!("Neustart nicht möglich: {e:#}"),
                         };
@@ -580,7 +580,7 @@ fn monitor_label(m: &Monitor) -> String {
 
 pub fn run(page: Option<&str>) -> Result<()> {
     let config = Config::load()?;
-    let monitors = outputs::list().unwrap_or_else(|e| {
+    let monitors = crate::platform::monitors().unwrap_or_else(|e| {
         eprintln!("cannot list monitors: {e:#}");
         Vec::new()
     });
