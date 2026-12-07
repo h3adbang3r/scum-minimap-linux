@@ -548,6 +548,11 @@ impl eframe::App for SettingsApp {
             .frame(egui::Frame::new().fill(GROUND).inner_margin(egui::Margin { left: 24, right: 24, top: 12, bottom: 18 }))
             .show_separator_line(false)
             .show(ui, |ui| {
+                // Own line above the buttons, so a long message never runs under them.
+                if !self.message.is_empty() {
+                    ui.add(egui::Label::new(muted(&self.message, 13.0)).wrap());
+                    ui.add_space(6.0);
+                }
                 ui.horizontal(|ui| {
                     let changed = self.changed();
                     if button(ui, "Standardwerte", false, true) {
@@ -562,9 +567,6 @@ impl eframe::App for SettingsApp {
                             Ok(()) => "Minimap startet neu, mit allen Einstellungen und der installierten Version.".into(),
                             Err(e) => format!("Neustart nicht möglich: {e:#}"),
                         };
-                    }
-                    if !self.message.is_empty() {
-                        ui.label(muted(&self.message, 13.0));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if button(ui, "Fertig", true, true) && (!self.changed() || self.save()) {

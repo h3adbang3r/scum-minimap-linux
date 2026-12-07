@@ -49,7 +49,7 @@ Usage:
   scum-minimap clipboard          show what the clipboard currently holds (debugging)
   scum-minimap group [CODE] [NAME] [POSITION]
                                   join a group without SCUM and list its members (testing)
-  scum-minimap render-test POS OUT.png [METRES] [rotate]
+  scum-minimap render-test POS OUT.png [METRES] [rotate|map|scum]
 
 Config: ~/.config/scum-minimap/config.toml (created on first start)";
 
@@ -64,7 +64,7 @@ Usage:
   scum-minimap clipboard          show what the clipboard currently holds (debugging)
   scum-minimap group [CODE] [NAME] [POSITION]
                                   join a group without SCUM and list its members (testing)
-  scum-minimap render-test POS OUT.png [METRES] [rotate]
+  scum-minimap render-test POS OUT.png [METRES] [rotate|map|scum]
 
 Config: %APPDATA%\\scum-minimap\\config.toml (created on first start)
 Log:    %LOCALAPPDATA%\\scum-minimap\\scum-minimap.log";
@@ -134,7 +134,7 @@ fn group_cli(args: &[String]) -> Result<()> {
     }
 }
 
-/// `render-test <copy-location-text> <out.png> [view_metres] [rotate]`
+/// `render-test <copy-location-text> <out.png> [view_metres] [rotate|map|scum]`
 fn render_test(args: &[String]) -> Result<()> {
     let config = config::Config::default();
     let pos = data::Position::parse(args.first().context("position text missing")?).context("invalid position")?;
@@ -178,7 +178,10 @@ fn render_test(args: &[String]) -> Result<()> {
         rotate: args.get(3).is_some_and(|v| v == "rotate"),
         nav,
     };
-    let pm = if args.get(3).is_some_and(|v| v == "map") {
+    let pm = if args.get(3).is_some_and(|v| v == "scum") {
+        // What lies over SCUM's own map (below 1.0×): hint and group members.
+        r.draw_scum_hint(1920, 1080)
+    } else if args.get(3).is_some_and(|v| v == "map") {
         let (mx, my) = pos.map_point();
         let cam = render::MapCamera { mx, my, px_per_map: frame.view_metres };
         let view = mapui::MapView::from_config(&config);
