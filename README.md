@@ -120,6 +120,14 @@ in Blickrichtung. Wer außerhalb der Minimap ist, erscheint als Punkt in seiner 
 Auf der großen Karte steht unten links eine Liste mit Sektor und Entfernung; wer seit 20 s
 nichts gesendet hat, wird grau.
 
+**Gemeinsame Marker und Navigation:** Wer ein Ziel setzt (Rechtsklick auf die große Karte),
+zeigt es der Gruppe als Ring in seiner Farbe samt gestrichelter Route (abschaltbar unter
+**Navigation mit der Gruppe teilen**). Der Knopf **Für Gruppe** auf der Zielkarte macht das Ziel
+zum Gruppenmarker: eine Stecknadel mit Namen, die bleibt, auch wenn die Navigation endet
+(jeder hat einen, ein neuer ersetzt den alten; nochmal drücken nimmt ihn zurück). Ein
+Rechtsklick auf einen fremden Marker oder ein fremdes Ziel übernimmt es als eigenes Ziel.
+Marker und Ziele erscheinen auf Minimap, großer Karte und über SCUMs eigener Karte.
+
 Einrichten unter **Einstellungen → Gruppe**: einer drückt **Neu**, schickt den Gruppencode
 (z. B. `K7QPM-XR4TB`) an die anderen, alle tragen denselben Code ein, einen Namen und
 schalten **Position mit der Gruppe teilen** ein. Fertig.

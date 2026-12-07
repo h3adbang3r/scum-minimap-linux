@@ -71,6 +71,8 @@ pub enum Action {
     /// Centre the map on the player.
     CenterPlayer,
     ClearTarget,
+    /// Share the target as group marker / take it back.
+    TogglePin,
     /// Background of the sidebar and controls: swallows the click.
     Nothing,
 }
@@ -325,7 +327,10 @@ impl Renderer {
             pm.fill_path(&dot, &paint(Color::from_rgba8(90, 190, 255, 255)), FillRule::Winding, Transform::identity(), None);
         }
         let left = r.left() + 42.0 * s;
-        let text_w = width - 42.0 * s - 70.0 * s;
+        // With a group: a button that shares the target as group marker.
+        let group = self.group_status.is_some();
+        let pinned = self.own_pin.as_ref().is_some_and(|(p, _)| (p.x, p.y) == nav.target.point);
+        let text_w = width - 42.0 * s - if group { 196.0 } else { 70.0 } * s;
         self.draw_text(pm, "ZIEL", left, r.top() + 22.0 * s, 12.0 * s, MUTED, None);
         let name = self.text_fit(&nav.target.name, 20.0 * s, text_w);
         self.draw_text(pm, &name, left, r.top() + 50.0 * s, 20.0 * s, INK, None);
@@ -342,6 +347,16 @@ impl Renderer {
         let tw = self.text_width("×", 22.0 * s);
         self.draw_text(pm, "×", b.left() + (b.width() - tw) / 2.0, b.top() + 26.0 * s, 22.0 * s, INK, None);
         ui.hits.push(Hit { rect: b, action: Action::ClearTarget });
+        if group {
+            let label = if pinned { "Geteilt" } else { "Für Gruppe" };
+            let g = Rect::from_xywh(b.left() - 124.0 * s, b.top(), 116.0 * s, 36.0 * s).unwrap();
+            let fill = if pinned { ACCENT } else { BG };
+            card(pm, g, fill, if pinned { ACCENT } else { BORDER }, 6.0 * s, None);
+            let tw = self.text_width(label, 14.0 * s);
+            let ink = if pinned { BG } else { INK };
+            self.draw_text(pm, label, g.left() + (g.width() - tw) / 2.0, g.top() + 23.0 * s, 14.0 * s, ink, None);
+            ui.hits.push(Hit { rect: g, action: Action::TogglePin });
+        }
         ui.hits.push(Hit { rect: r, action: Action::Nothing });
     }
 

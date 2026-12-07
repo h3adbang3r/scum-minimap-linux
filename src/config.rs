@@ -68,6 +68,8 @@ pub struct Config {
     pub group_color: String,
     /// Own iroh relay server (https://…); empty: public relays.
     pub group_relay: String,
+    /// Show our navigation target and route to the group.
+    pub group_share_nav: bool,
 }
 
 impl Default for Config {
@@ -110,6 +112,7 @@ impl Default for Config {
             group_name: String::new(),
             group_color: String::new(),
             group_relay: String::new(),
+            group_share_nav: true,
         }
     }
 }
