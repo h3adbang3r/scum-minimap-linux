@@ -397,6 +397,25 @@ impl Renderer {
         self.draw_text(pm, &m.name, x - w / 2.0, y + 13.0 * scale + px, px, c, mask);
     }
 
+    /// Group members over SCUM's own map. SCUM has no zoom there: the map is a
+    /// square as high as the screen, centred (h3adbang3r's screenshot,
+    /// 1920×1080: x 420–1500), with the same 5×5 sectors as ours.
+    pub(crate) fn draw_group_on_scum_map(&self, pm: &mut Pixmap, w: u32, h: u32) {
+        let side = w.min(h) as f64;
+        let (left, top) = ((w as f64 - side) / 2.0, (h as f64 - side) / 2.0);
+        let scale = (side / 1080.0).clamp(0.8, 2.0) as f32;
+        for m in &self.group {
+            let Some(p) = m.position else { continue };
+            let (mx, my) = p.map_point();
+            if !(0.0..=1.0).contains(&mx) || !(0.0..=1.0).contains(&my) {
+                continue;
+            }
+            let (hx, hy) = p.heading();
+            let (x, y) = ((left + mx * side) as f32, (top + my * side) as f32);
+            self.draw_member(pm, x, y, hy.atan2(hx).to_degrees() as f32, m, 1.2 * scale, None);
+        }
+    }
+
     /// Group status and members with distance, bottom left of the full map.
     fn draw_group_card(&self, pm: &mut Pixmap, h: u32, position: Option<Position>) {
         let Some(status) = &self.group_status else { return };

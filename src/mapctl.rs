@@ -115,13 +115,20 @@ impl MapCtl {
         mapui::scum_hint_rect(self.width, self.height)
     }
 
-    /// Keeps the map on screen: an axis smaller than the map area is centred,
-    /// a larger one may not be dragged past its edge.
+    /// Keeps the map on screen: an axis smaller than the map area is centred
+    /// (horizontally on the screen, see below), a larger one may not be dragged past its edge.
     fn clamp(&mut self) {
         let (w, h, fit) = (self.map_width(), self.height as f64, self.fit());
         if let Some(c) = &mut self.cam {
             c.px_per_map = c.px_per_map.clamp(fit, MAX_PX_PER_MAP);
-            c.mx = clamp_axis(c.mx, w / 2.0 / c.px_per_map);
+            c.mx = if c.px_per_map <= w {
+                // Narrower than the map area: centred on the whole screen like
+                // SCUM's own map (sidebar permitting), so switching looks seamless.
+                let screen_x = (self.width as f64 / 2.0).clamp(c.px_per_map / 2.0, w - c.px_per_map / 2.0);
+                0.5 - (screen_x - w / 2.0) / c.px_per_map
+            } else {
+                clamp_axis(c.mx, w / 2.0 / c.px_per_map)
+            };
             c.my = clamp_axis(c.my, h / 2.0 / c.px_per_map);
         }
     }
@@ -163,6 +170,7 @@ impl MapCtl {
         } else {
             // Back at 1.0×: the whole map, centred.
             self.cam = Some(MapCamera { mx: 0.5, my: 0.5, px_per_map: self.fit() });
+            self.clamp();
         }
         self.dirty = true;
     }
@@ -214,6 +222,7 @@ impl MapCtl {
                     Some(Action::ZoomReset) => {
                         let fit = self.fit();
                         self.cam = Some(MapCamera { mx: 0.5, my: 0.5, px_per_map: fit });
+                        self.clamp();
                         self.dirty = true;
                     }
                     Some(Action::Opacity) => {
@@ -375,7 +384,19 @@ fn clamp_axis(centre: f64, half: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::clamp_axis;
+    use super::{clamp_axis, MapCtl};
+    use crate::mapui::MapView;
+
+    /// At 1.0× on 1920×1080 the map lies where SCUM's own map does: x 420–1500.
+    #[test]
+    fn opens_where_scums_map_is() {
+        let mut m = MapCtl::new(MapView::from_config(&crate::config::Config::default()));
+        m.configure(1920, 1080);
+        let cam = m.cam.unwrap();
+        let left = (0.0 - cam.mx) * cam.px_per_map + m.map_width() / 2.0;
+        assert!((left - 420.0).abs() < 0.5, "left edge {left}");
+        assert!((cam.px_per_map - 1080.0).abs() < 0.5);
+    }
 
     #[test]
     fn centres_small_axis_and_keeps_edges() {
