@@ -259,10 +259,17 @@ impl Renderer {
         let mut clip = Mask::new(w.max(1), h.max(1)).expect("mask");
         clip.fill_path(&PathBuilder::from_rect(map_rect), FillRule::Winding, false, Transform::identity());
         let (cx, cy) = (map_w as f32 / 2.0, h as f32 / 2.0);
-        self.draw_tiles(&mut pm, Some(&clip), (map_w as f64 / 2.0, h as f64 / 2.0), cam.mx, cam.my, cam.px_per_map, 0.0, cx, cy);
+        // At 1.0× our map lies exactly on SCUM's own map (same place, same
+        // scale), so only the overlay is drawn and SCUM's map shows through.
+        let overlay_only = cam.px_per_map <= (map_w.min(h) as f64).max(1.0) * 1.001;
+        if !overlay_only {
+            self.draw_tiles(&mut pm, Some(&clip), (map_w as f64 / 2.0, h as f64 / 2.0), cam.mx, cam.my, cam.px_per_map, 0.0, cx, cy);
+        }
 
         let to_screen = |x: f64, y: f64| ((cx as f64 + (x - cam.mx) * cam.px_per_map) as f32, (cy as f64 + (y - cam.my) * cam.px_per_map) as f32);
-        if view.grid {
+        // SCUM's map has its own sector grid.
+        let grid = view.grid && !overlay_only;
+        if grid {
             let mut grid = PathBuilder::new();
             for i in 0..=5 {
                 let k = i as f64 / 5.0;
@@ -312,7 +319,7 @@ impl Renderer {
             labels.sort_by_key(|l| l.0);
             // Sector names are drawn first; place names keep clear of them.
             let mut blocked = Vec::new();
-            if view.grid {
+            if grid {
                 for row in 0..5 {
                     for col in 0..5 {
                         let (x, y) = to_screen(col as f64 / 5.0, row as f64 / 5.0);
