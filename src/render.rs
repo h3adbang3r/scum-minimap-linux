@@ -255,7 +255,7 @@ impl Renderer {
         let mut pm = Pixmap::new(w.max(1), h.max(1)).expect("pixmap");
         let map_w = w - crate::mapui::sidebar_width(w, h);
         let map_rect = Rect::from_xywh(0.0, 0.0, map_w.max(1) as f32, h as f32).unwrap();
-        pm.fill_rect(map_rect, &paint(Color::from_rgba8(8, 11, 14, 255)), Transform::identity(), None);
+        // No background: around the map the game shows through, like around SCUM's own map.
         let mut clip = Mask::new(w.max(1), h.max(1)).expect("mask");
         clip.fill_path(&PathBuilder::from_rect(map_rect), FillRule::Winding, false, Transform::identity());
         let (cx, cy) = (map_w as f32 / 2.0, h as f32 / 2.0);
