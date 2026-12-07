@@ -589,7 +589,11 @@ impl Renderer {
     /// Draws text with a dark outline; `y` is the baseline.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw_text(&self, pm: &mut Pixmap, text: &str, x: f32, y: f32, px: f32, rgb: [u8; 3], mask: Option<&Mask>) {
-        for (dx, dy, color) in [(-1.0, 0.0, [0, 0, 0]), (1.0, 0.0, [0, 0, 0]), (0.0, -1.0, [0, 0, 0]), (0.0, 1.0, [0, 0, 0]), (0.0, 0.0, rgb)] {
+        // A black halo keeps light text readable over the map. Dark text (e.g. on the amber
+        // accent button) is drawn without it: there the halo only smears the glyphs.
+        let dark = rgb[0] as u32 * 3 + rgb[1] as u32 * 6 + rgb[2] as u32 <= 80 * 10;
+        let halo = [(-1.0, 0.0, [0, 0, 0]), (1.0, 0.0, [0, 0, 0]), (0.0, -1.0, [0, 0, 0]), (0.0, 1.0, [0, 0, 0]), (0.0, 0.0, rgb)];
+        for &(dx, dy, color) in if dark { &halo[4..] } else { &halo[..] } {
             let mut pen = x + dx;
             for ch in text.chars() {
                 let (m, bitmap) = self.font.rasterize(ch, px);

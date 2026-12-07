@@ -173,6 +173,10 @@ fn render_test(args: &[String]) -> Result<()> {
         let (x, y) = t.split_once(',')?;
         Some(nav::Target { point: (x.trim().parse().ok()?, y.trim().parse().ok()?), name: "Testziel".into() })
     });
+    // SCUM_MINIMAP_TEST_PINNED=1: the test target is shared as group marker.
+    if let (Some(t), Ok(_)) = (&target, std::env::var("SCUM_MINIMAP_TEST_PINNED")) {
+        r.own_pin = Some((group::SharedPoint::new(t.point, &t.name), [255, 181, 71]));
+    }
     let route = target.as_ref().map(|t| {
         let (mx, my) = pos.map_point();
         let roads = nav::Roads::load(&config.data_dir()).expect("roads");
