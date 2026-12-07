@@ -54,12 +54,35 @@ pub struct Settings {
     pub verbose: bool,
 }
 
+/// A point a member shares: their navigation target or their group marker.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SharedPoint {
+    /// Normalised map coordinates (0..1).
+    pub x: f32,
+    pub y: f32,
+    pub name: String,
+}
+
+impl SharedPoint {
+    pub fn new(point: (f32, f32), name: &str) -> SharedPoint {
+        SharedPoint { x: point.0, y: point.1, name: name.chars().filter(|c| !c.is_control()).take(48).collect() }
+    }
+
+    fn valid(&self) -> bool {
+        (0.0..=1.0).contains(&self.x) && (0.0..=1.0).contains(&self.y)
+    }
+}
+
 /// Another group member as drawn on the map.
 #[derive(Clone, Debug)]
 pub struct Member {
     pub name: String,
     pub color: [u8; 3],
     pub position: Option<Position>,
+    /// Where they are navigating to (if they share it).
+    pub target: Option<SharedPoint>,
+    /// Their marker for the group.
+    pub pin: Option<SharedPoint>,
     /// No update for a while (game closed, connection lost).
     pub stale: bool,
 }
@@ -95,6 +118,12 @@ struct State {
     color: Option<[u8; 3]>,
     /// x, y, z, yaw as in SCUM's location text.
     pos: Option<[f64; 4]>,
+    /// Shared navigation target (older versions do not send it).
+    #[serde(default)]
+    target: Option<SharedPoint>,
+    /// Group marker.
+    #[serde(default)]
+    pin: Option<SharedPoint>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -127,7 +156,7 @@ pub struct Group {
 impl Group {
     pub fn start(settings: Settings, notify: Notify) -> Group {
         let shared = Arc::new(Mutex::new(Shared { members: HashMap::new(), status: Status::Starting }));
-        let state = State { name: settings.name.clone(), color: settings.color, pos: None };
+        let state = State { name: settings.name.clone(), color: settings.color, pos: None, target: None, pin: None };
         let (own, own_rx) = watch::channel(state);
         let (stop, stop_rx) = oneshot::channel();
         let thread_shared = shared.clone();
@@ -157,6 +186,24 @@ impl Group {
         });
     }
 
+    /// Shares our navigation target (None: not navigating or not shared).
+    pub fn publish_target(&self, target: Option<SharedPoint>) {
+        self.own.send_if_modified(|s| {
+            let changed = s.target != target;
+            s.target = target;
+            changed
+        });
+    }
+
+    /// Sets or removes our group marker.
+    pub fn publish_pin(&self, pin: Option<SharedPoint>) {
+        self.own.send_if_modified(|s| {
+            let changed = s.pin != pin;
+            s.pin = pin;
+            changed
+        });
+    }
+
     pub fn members(&self) -> Vec<Member> {
         let shared = self.shared.lock().unwrap();
         let mut list: Vec<(EndpointId, Member)> = shared
@@ -167,7 +214,9 @@ impl Group {
                 let position = state.pos.map(|[x, y, z, yaw]| Position { x, y, z, yaw });
                 let name = if state.name.trim().is_empty() { id.fmt_short().to_string() } else { state.name.clone() };
                 let color = state.color.unwrap_or_else(|| default_color(id));
-                Some((*id, Member { name, color, position, stale: r.seen.elapsed() > STALE }))
+                let target = state.target.clone().filter(SharedPoint::valid);
+                let pin = state.pin.clone().filter(SharedPoint::valid);
+                Some((*id, Member { name, color, position, target, pin, stale: r.seen.elapsed() > STALE }))
             })
             .collect();
         list.sort_by(|a, b| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()).then(a.0.cmp(&b.0)));
@@ -757,7 +806,7 @@ mod tests {
                         .bind()
                         .await
                         .unwrap();
-                    let (own_tx, own) = watch::channel(State { name, color: None, pos: None });
+                    let (own_tx, own) = watch::channel(State { name, color: None, pos: None, target: None, pin: None });
                     let notify: Notify = Arc::new(|| {});
                     let ctx = Arc::new(Ctx {
                         endpoint,
@@ -794,10 +843,13 @@ mod tests {
                 assert!(Instant::now() < deadline, "no state received");
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            a_own.send_modify(|s| s.pos = Some([5.0, 6.0, 7.0, 180.0]));
+            a_own.send_modify(|s| {
+                s.pos = Some([5.0, 6.0, 7.0, 180.0]);
+                s.pin = Some(SharedPoint::new((0.25, 0.75), "Treffpunkt"));
+            });
             loop {
-                let pos = b.shared.lock().unwrap().members.get(&a.me()).and_then(|r| r.state.clone()?.pos);
-                if pos == Some([5.0, 6.0, 7.0, 180.0]) {
+                let state = b.shared.lock().unwrap().members.get(&a.me()).and_then(|r| r.state.clone());
+                if state.as_ref().is_some_and(|s| s.pos == Some([5.0, 6.0, 7.0, 180.0]) && s.pin.as_ref().is_some_and(|p| p.name == "Treffpunkt")) {
                     break;
                 }
                 assert!(Instant::now() < deadline, "update not received");

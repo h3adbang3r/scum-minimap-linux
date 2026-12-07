@@ -61,6 +61,19 @@ pub struct Renderer {
     pub group: Vec<crate::group::Member>,
     /// Group status line for the full map (None: group off).
     pub group_status: Option<String>,
+    /// Routes of members who share their navigation (index into `group`).
+    pub group_routes: Vec<(usize, Route)>,
+    /// Our own group marker and our colour.
+    pub own_pin: Option<(crate::group::SharedPoint, [u8; 3])>,
+}
+
+/// A shared point to draw: a member's target or a group marker.
+pub(crate) struct GroupPoint<'a> {
+    pub point: &'a crate::group::SharedPoint,
+    pub color: [u8; 3],
+    /// Shown next to it: "Name: marker name".
+    pub label: String,
+    pub pin: bool,
 }
 
 impl Renderer {
@@ -73,7 +86,7 @@ impl Renderer {
             *counts.entry(m.category).or_insert(0) += 1;
         }
         let names_de = crate::data::load_category_names(data);
-        Ok(Renderer { tiles, pois, counts, names_de, font, sections: sections.iter().cloned().collect(), size: size.max(120), group: Vec::new(), group_status: None })
+        Ok(Renderer { tiles, pois, counts, names_de, font, sections: sections.iter().cloned().collect(), size: size.max(120), group: Vec::new(), group_status: None, group_routes: Vec::new(), own_pin: None })
     }
 
     pub fn set_options(&mut self, size: u32, sections: &[String]) {
@@ -118,6 +131,14 @@ impl Renderer {
                     draw_target(&mut pm, t.x, t.y, 1.0);
                 }
             }
+            self.draw_group_routes(&mut pm, to_px, tf, 2.0, Some(&mask));
+            let inside = |gx: f32, gy: f32| {
+                let (px, py) = to_px((gx, gy));
+                let mut p = tiny_skia::Point::from_xy(px, py);
+                tf.map_point(&mut p);
+                (((p.x - cx).powi(2) + (p.y - cy).powi(2)).sqrt() < radius - 8.0).then_some((p.x, p.y))
+            };
+            self.draw_group_points(&mut pm, inside, 0.8, 0.0, Some(&mask));
             // Group members: inside the circle as arrows, outside as markers on the ring.
             let mut outside = Vec::new();
             for m in &self.group {
@@ -343,6 +364,15 @@ impl Renderer {
             }
         }
 
+        {
+            let to_px = |p: (f32, f32)| to_screen(p.0 as f64, p.1 as f64);
+            self.draw_group_routes(&mut pm, to_px, Transform::identity(), 3.0, Some(&clip));
+            let on_map = |x: f32, y: f32| {
+                let (sx, sy) = to_screen(x as f64, y as f64);
+                (sx < map_w as f32).then_some((sx, sy))
+            };
+            self.draw_group_points(&mut pm, on_map, 1.1, 13.0 * crate::mapui::scale(h), Some(&clip));
+        }
         for m in &self.group {
             let Some(mp) = m.position else { continue };
             let (gx, gy) = mp.map_point();
@@ -383,6 +413,51 @@ impl Renderer {
         pm
     }
 
+    /// Every shared point: our marker, the others' markers and their targets.
+    pub(crate) fn group_points(&self) -> Vec<GroupPoint<'_>> {
+        let mut out = Vec::new();
+        if let Some((pin, color)) = &self.own_pin {
+            out.push(GroupPoint { point: pin, color: *color, label: format!("Du: {}", pin.name), pin: true });
+        }
+        for m in &self.group {
+            let color = member_color(m);
+            if let Some(p) = &m.pin {
+                out.push(GroupPoint { point: p, color, label: format!("{}: {}", m.name, p.name), pin: true });
+            }
+            if let Some(t) = &m.target {
+                out.push(GroupPoint { point: t, color, label: format!("Ziel {}", m.name), pin: false });
+            }
+        }
+        out
+    }
+
+    /// Routes of the others in their colour, thinner and lighter than ours.
+    fn draw_group_routes(&self, pm: &mut Pixmap, to_px: impl Fn((f32, f32)) -> (f32, f32) + Copy, tf: Transform, width: f32, mask: Option<&Mask>) {
+        for (i, route) in &self.group_routes {
+            if let Some(m) = self.group.get(*i) {
+                draw_route_colored(pm, route, to_px, tf, width, member_color(m), 170, mask);
+            }
+        }
+    }
+
+    /// Group markers (pins) and the others' targets (rings), with labels when `labels_px` > 0.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw_group_points(&self, pm: &mut Pixmap, to_screen: impl Fn(f32, f32) -> Option<(f32, f32)>, scale: f32, labels_px: f32, mask: Option<&Mask>) {
+        for gp in self.group_points() {
+            let Some((x, y)) = to_screen(gp.point.x, gp.point.y) else { continue };
+            if gp.pin {
+                draw_pin(pm, x, y, gp.color, scale, mask);
+            } else {
+                draw_ring(pm, x, y, gp.color, scale, mask);
+            }
+            if labels_px > 0.0 {
+                let w = self.text_width(&gp.label, labels_px);
+                let dy = if gp.pin { -24.0 * scale } else { -12.0 * scale };
+                self.draw_text(pm, &gp.label, x - w / 2.0, y + dy, labels_px, gp.color, mask);
+            }
+        }
+    }
+
     /// A group member: arrow in their colour with their name below.
     #[allow(clippy::too_many_arguments)]
     fn draw_member(&self, pm: &mut Pixmap, x: f32, y: f32, heading_deg: f32, m: &crate::group::Member, scale: f32, mask: Option<&Mask>) {
@@ -411,6 +486,10 @@ impl Renderer {
         let side = w.min(h) as f64;
         let (left, top) = ((w as f64 - side) / 2.0, (h as f64 - side) / 2.0);
         let scale = (side / 1080.0).clamp(0.8, 2.0) as f32;
+        let to_screen = |x: f32, y: f32| Some(((left + x as f64 * side) as f32, (top + y as f64 * side) as f32));
+        let to_px = |p: (f32, f32)| ((left + p.0 as f64 * side) as f32, (top + p.1 as f64 * side) as f32);
+        self.draw_group_routes(pm, to_px, Transform::identity(), 3.0 * scale, None);
+        self.draw_group_points(pm, to_screen, 1.1 * scale, 13.0 * scale, None);
         for m in &self.group {
             let Some(p) = m.position else { continue };
             let (mx, my) = p.map_point();
@@ -614,6 +693,52 @@ fn draw_route(pm: &mut Pixmap, route: &Route, to_px: impl Fn((f32, f32)) -> (f32
     pm.stroke_path(&path, &paint(Color::from_rgba8(8, 20, 34, 200)), &s, tf, mask);
     s.width = width;
     pm.stroke_path(&path, &paint(Color::from_rgba8(ROUTE[0], ROUTE[1], ROUTE[2], 255)), &s, tf, mask);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_route_colored(pm: &mut Pixmap, route: &Route, to_px: impl Fn((f32, f32)) -> (f32, f32), tf: Transform, width: f32, c: [u8; 3], alpha: u8, mask: Option<&Mask>) {
+    let mut pb = PathBuilder::new();
+    for (i, &p) in route.points.iter().enumerate() {
+        let (x, y) = to_px(p);
+        if i == 0 { pb.move_to(x, y) } else { pb.line_to(x, y) }
+    }
+    let Some(path) = pb.finish() else { return };
+    let mut s = Stroke { width: width + 2.0, line_cap: tiny_skia::LineCap::Round, line_join: tiny_skia::LineJoin::Round, ..Stroke::default() };
+    s.dash = tiny_skia::StrokeDash::new(vec![width * 3.0, width * 2.0], 0.0);
+    pm.stroke_path(&path, &paint(Color::from_rgba8(8, 12, 16, alpha / 2)), &s, tf, mask);
+    s.width = width;
+    pm.stroke_path(&path, &paint(Color::from_rgba8(c[0], c[1], c[2], alpha)), &s, tf, mask);
+}
+
+/// Group marker: a map pin standing on the point.
+fn draw_pin(pm: &mut Pixmap, x: f32, y: f32, c: [u8; 3], scale: f32, mask: Option<&Mask>) {
+    let tf = Transform::from_translate(x, y).pre_scale(scale, scale);
+    let mut pb = PathBuilder::new();
+    pb.move_to(0.0, 0.0);
+    pb.cubic_to(-3.0, -6.0, -9.0, -10.0, -9.0, -17.0);
+    pb.cubic_to(-9.0, -23.0, -5.0, -27.0, 0.0, -27.0);
+    pb.cubic_to(5.0, -27.0, 9.0, -23.0, 9.0, -17.0);
+    pb.cubic_to(9.0, -10.0, 3.0, -6.0, 0.0, 0.0);
+    pb.close();
+    if let Some(p) = pb.finish() {
+        pm.fill_path(&p, &paint(Color::from_rgba8(c[0], c[1], c[2], 255)), FillRule::Winding, tf, mask);
+        let s = Stroke { width: 1.5, ..Stroke::default() };
+        pm.stroke_path(&p, &paint(Color::from_rgba8(10, 12, 14, 255)), &s, tf, mask);
+    }
+    if let Some(dot) = PathBuilder::from_circle(0.0, -17.0, 3.5) {
+        pm.fill_path(&dot, &paint(Color::from_rgba8(10, 12, 14, 255)), FillRule::Winding, tf, mask);
+    }
+}
+
+/// Another member's navigation target: a ring in their colour.
+fn draw_ring(pm: &mut Pixmap, x: f32, y: f32, c: [u8; 3], scale: f32, mask: Option<&Mask>) {
+    if let Some(p) = PathBuilder::from_circle(x, y, 7.0 * scale) {
+        pm.stroke_path(&p, &paint(Color::from_rgba8(10, 12, 14, 255)), &Stroke { width: 5.0 * scale, ..Stroke::default() }, Transform::identity(), mask);
+        pm.stroke_path(&p, &paint(Color::from_rgba8(c[0], c[1], c[2], 255)), &Stroke { width: 2.5 * scale, ..Stroke::default() }, Transform::identity(), mask);
+    }
+    if let Some(p) = PathBuilder::from_circle(x, y, 2.5 * scale) {
+        pm.fill_path(&p, &paint(Color::from_rgba8(c[0], c[1], c[2], 255)), FillRule::Winding, Transform::identity(), mask);
+    }
 }
 
 /// Target marker: ringed dot.

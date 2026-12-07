@@ -20,6 +20,8 @@ pub enum MapCommand {
     OpenSettings,
     SetTarget(Target),
     ClearTarget,
+    /// Share the current target as our group marker, or take the marker back.
+    TogglePin,
 }
 
 /// What happened to the pointer over the map window.
@@ -232,6 +234,7 @@ impl MapCtl {
                     }
                     Some(Action::Settings) => commands.push(MapCommand::OpenSettings),
                     Some(Action::ClearTarget) => commands.push(MapCommand::ClearTarget),
+                    Some(Action::TogglePin) => commands.push(MapCommand::TogglePin),
                     Some(Action::CenterPlayer) => {
                         if let (Some(p), Some(cam)) = (player, self.cam.as_mut()) {
                             (cam.mx, cam.my) = p.map_point();
@@ -309,6 +312,15 @@ impl MapCtl {
             if near(t.point.0, t.point.1, reach).is_some() {
                 return Some(MapCommand::ClearTarget);
             }
+        }
+        // Group markers and the others' targets come before map markers.
+        let shared = renderer
+            .group_points()
+            .into_iter()
+            .filter_map(|gp| near(gp.point.x, gp.point.y, reach * 1.3).map(|d| (d, gp)))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, gp)) = shared {
+            return Some(MapCommand::SetTarget(Target { point: (gp.point.x, gp.point.y), name: gp.label }));
         }
         let pois = &renderer.pois;
         let best = pois

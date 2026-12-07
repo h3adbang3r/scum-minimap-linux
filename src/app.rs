@@ -137,6 +137,8 @@ pub struct App {
     group: Option<crate::group::Group>,
     /// Set by the group's network thread when members changed.
     group_changed: Arc<AtomicBool>,
+    /// Our marker for the group (kept when the group restarts).
+    pin: Option<Target>,
 }
 
 const KICK_EVERY: Duration = Duration::from_secs(5);
@@ -185,6 +187,7 @@ impl App {
             requests: Vec::new(),
             group: None,
             group_changed: Arc::new(AtomicBool::new(false)),
+            pin: None,
         };
         app.update_group();
         Ok(app)
@@ -306,6 +309,7 @@ impl App {
         self.target = target;
         self.route = None;
         self.update_route();
+        self.publish_group_points();
         self.dirty = true;
         if let Some(m) = &mut self.map {
             m.dirty = true;
@@ -324,6 +328,7 @@ impl App {
             eprintln!("target reached: {}", target.name);
             self.target = None;
             self.route = None;
+            self.publish_group_points();
         } else {
             self.route = Some(match &self.roads {
                 Some(roads) => roads.route(from, target.point),
@@ -366,6 +371,12 @@ impl App {
             match command {
                 MapCommand::SetTarget(t) => self.set_target(Some(t)),
                 MapCommand::ClearTarget => self.set_target(None),
+                MapCommand::TogglePin => {
+                    let same = matches!((&self.pin, &self.target), (Some(p), Some(t)) if p.point == t.point);
+                    self.pin = if same { None } else { self.target.clone() };
+                    eprintln!("group marker {}", if self.pin.is_some() { "set" } else { "removed" });
+                    self.publish_group_points();
+                }
                 MapCommand::Save => {
                     let Some(map) = &self.map else { continue };
                     map.view.store(&mut self.config);
@@ -415,6 +426,7 @@ impl App {
         let output = if new.output.is_empty() { self.output.clone() } else { new.output.clone() };
         self.config = new;
         self.update_group();
+        self.publish_group_points();
         if only_in_game_changed {
             self.update_menu();
         }
@@ -444,6 +456,7 @@ impl App {
             }
             self.renderer.group_status = Some(group.status().label());
             self.group = Some(group);
+            self.publish_group_points();
         } else if was_on {
             eprintln!("group: off");
         }
@@ -451,6 +464,28 @@ impl App {
         if let Some(m) = &mut self.map {
             m.dirty = true;
         }
+    }
+
+    /// Our colour as the others see it (automatic colours are only known to them).
+    fn own_color(&self) -> [u8; 3] {
+        crate::group::parse_color(&self.config.group_color).unwrap_or([255, 181, 71])
+    }
+
+    /// Shares our target (if allowed) and marker, and draws our marker.
+    fn publish_group_points(&mut self) {
+        let Some(group) = &self.group else {
+            self.renderer.own_pin = None;
+            return;
+        };
+        let target = self.target.as_ref().filter(|_| self.config.group_share_nav).map(|t| crate::group::SharedPoint::new(t.point, &t.name));
+        group.publish_target(target);
+        let pin = self.pin.as_ref().map(|p| crate::group::SharedPoint::new(p.point, &p.name));
+        group.publish_pin(pin.clone());
+        self.renderer.own_pin = pin.map(|p| (p, self.own_color()));
+        if let Some(map) = &mut self.map {
+            map.dirty = true;
+        }
+        self.dirty = true;
     }
 
     /// Takes the latest members and status from the group's network thread.
@@ -461,6 +496,23 @@ impl App {
         let Some(group) = &self.group else { return };
         self.renderer.group = group.members();
         self.renderer.group_status = Some(group.status().label());
+        // Routes of members who share their navigation, on our road graph.
+        self.renderer.group_routes = self
+            .renderer
+            .group
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| {
+                let (p, t) = (m.position?, m.target.as_ref()?);
+                let (mx, my) = p.map_point();
+                let from = (mx as f32, my as f32);
+                let to = (t.x, t.y);
+                Some((i, match &self.roads {
+                    Some(roads) => roads.route(from, to),
+                    None => crate::nav::Route::straight(from, to),
+                }))
+            })
+            .collect();
         self.dirty = true;
         if let Some(m) = &mut self.map {
             m.dirty = true;

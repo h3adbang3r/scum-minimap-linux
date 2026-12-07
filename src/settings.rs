@@ -499,6 +499,10 @@ impl SettingsApp {
                 ui.label(egui::RichText::new("Der Gruppencode braucht mindestens 8 Buchstaben oder Ziffern.").size(13.0).color(AMBER));
             }
             separator(ui);
+            row(ui, "Navigation mit der Gruppe teilen", Some("Die anderen sehen dein Ziel und deine Route in deiner Farbe."), |ui| {
+                toggle(ui, &mut self.config.group_share_nav)
+            });
+            separator(ui);
             row(ui, "Deine Farbe", None, |ui| {
                 let current = crate::group::parse_color(&self.config.group_color);
                 for c in crate::group::PALETTE.iter().rev() {

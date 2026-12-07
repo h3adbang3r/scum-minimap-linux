@@ -139,7 +139,7 @@ fn render_test(args: &[String]) -> Result<()> {
     let config = config::Config::default();
     let pos = data::Position::parse(args.first().context("position text missing")?).context("invalid position")?;
     let mut r = render::Renderer::new(&config.data_dir(), config.size, &config.poi_sections)?;
-    // Optional group members for screenshots: SCUM_MINIMAP_TEST_GROUP="Name=x,y,yaw;Name2=x,y,yaw" (world units).
+    // Optional group members for screenshots: SCUM_MINIMAP_TEST_GROUP="Name=x,y,yaw[,tx,ty[,px,py]];…" (world units; target/marker as map 0..1).
     if let Ok(list) = std::env::var("SCUM_MINIMAP_TEST_GROUP") {
         for (i, item) in list.split(';').enumerate() {
             let Some((name, rest)) = item.split_once('=') else { continue };
@@ -151,10 +151,21 @@ fn render_test(args: &[String]) -> Result<()> {
                 name: name.into(),
                 color: group::PALETTE[i % group::PALETTE.len()],
                 position: Some(data::Position { x: v[0], y: v[1], z: 0.0, yaw: v[2] }),
+                // Optional 4th/5th value: shared target, 6th/7th: group marker (map 0..1).
+                target: (v.len() >= 5).then(|| group::SharedPoint::new((v[3] as f32, v[4] as f32), "Ziel")),
+                pin: (v.len() >= 7).then(|| group::SharedPoint::new((v[5] as f32, v[6] as f32), "Treffpunkt")),
                 stale: name.ends_with('?'),
             });
         }
         r.group_status = Some(group::Status::Connected(r.group.len()).label());
+        if let Ok(roads) = nav::Roads::load(&config.data_dir()) {
+            for (i, m) in r.group.iter().enumerate() {
+                if let (Some(p), Some(t)) = (m.position, &m.target) {
+                    let (mx, my) = p.map_point();
+                    r.group_routes.push((i, roads.route((mx as f32, my as f32), (t.x, t.y))));
+                }
+            }
+        }
     }
     let status = render::Status::Tracking;
     // Optional target for screenshots: SCUM_MINIMAP_TEST_TARGET="0.94,0.37".
