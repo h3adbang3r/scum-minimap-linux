@@ -221,6 +221,7 @@ impl Overlay {
         if self.app.map.is_none() {
             self.map = None;
         }
+        super::wheel::set_map(self.map.as_ref().map(|m| m.hwnd));
     }
 
     fn tick(&mut self) {
@@ -432,6 +433,7 @@ pub fn run(config: Config, events: Receiver<AppEvent>, menu_flag: Arc<AtomicBool
             DispatchMessageW(&msg);
         }
     }
+    super::wheel::set_map(None);
     let overlay = OVERLAY.with(|o| o.borrow_mut().take());
     Ok(overlay.is_some_and(|o| o.app.restart))
 }

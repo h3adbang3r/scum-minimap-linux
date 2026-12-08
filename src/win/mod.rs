@@ -6,6 +6,7 @@ mod input;
 mod keys;
 mod overlay;
 pub mod system;
+mod wheel;
 
 use crate::app::Shared;
 use crate::{config, data, game_state};
@@ -90,6 +91,7 @@ pub fn run(verbose: bool) -> Result<()> {
     if let Err(e) = input::start_keyboard_hook(&config, &shared, tx.clone()) {
         eprintln!("hotkeys disabled: {e:#}");
     }
+    wheel::start();
     game_state::start(tx.clone(), verbose);
     let restart = overlay::run(config, rx, shared.menu.clone())?;
     if restart {
