@@ -16,9 +16,10 @@ use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::watch;
 
 const ALPN: &[u8] = b"scum-minimap/group/1";
 const MAX_MESSAGE: usize = 16 * 1024;
@@ -30,6 +31,18 @@ pub const STALE: Duration = Duration::from_secs(20);
 const FORGET: Duration = Duration::from_secs(120);
 /// DHT entries older than this are ignored.
 const ENTRY_MAX_AGE: u64 = 15 * 60;
+/// Seconds between DHT lookups while alone: quick at first, then steady.
+const ALONE_DELAYS: [u64; 4] = [5, 10, 20, 30];
+/// Seconds between DHT lookups while connected (others find us through our peers too).
+const CONNECTED_DELAY: u64 = 150;
+/// Known members are redialed this often (each at most every DIAL_COOLDOWN).
+const REDIAL: Duration = Duration::from_secs(10);
+const DIAL_COOLDOWN: Duration = Duration::from_secs(25);
+/// A member id that was neither connected nor seen in the DHT for this long is dropped.
+const PRUNE: Duration = Duration::from_secs(10 * 60);
+/// Waits after a failed network start: 5 s, doubling up to a minute.
+const RESTART_MIN: u64 = 5;
+const RESTART_MAX: u64 = 60;
 /// Colours handed out by member id when nobody picked one.
 pub const PALETTE: [[u8; 3]; 8] = [
     [80, 200, 255],
@@ -51,6 +64,9 @@ pub struct Settings {
     pub color: Option<[u8; 3]>,
     /// Self-hosted iroh relay (https://…); empty: public relays.
     pub relay: String,
+    /// Where our network key is kept, so we keep the same member id across
+    /// restarts and the others reconnect without the DHT. None: new id each start.
+    pub key_file: Option<PathBuf>,
     pub verbose: bool,
 }
 
@@ -90,8 +106,8 @@ pub struct Member {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
     Starting,
-    /// Online, waiting for other members.
-    Searching,
+    /// Online, waiting for other members; Some: what is going wrong meanwhile.
+    Searching(Option<String>),
     /// Connected to this many members.
     Connected(usize),
     Error(String),
@@ -101,7 +117,8 @@ impl Status {
     pub fn label(&self) -> String {
         match self {
             Status::Starting => "Gruppe: verbinde …".into(),
-            Status::Searching => "Gruppe: suche Mitglieder".into(),
+            Status::Searching(None) => "Gruppe: suche Mitglieder".into(),
+            Status::Searching(Some(why)) => format!("Gruppe: suche Mitglieder ({why})"),
             Status::Connected(1) => "Gruppe: 1 Mitglied verbunden".into(),
             Status::Connected(n) => format!("Gruppe: {n} Mitglieder verbunden"),
             Status::Error(e) => format!("Gruppe: Fehler ({e})"),
@@ -149,7 +166,7 @@ struct Shared {
 pub struct Group {
     shared: Arc<Mutex<Shared>>,
     own: watch::Sender<State>,
-    stop: Option<oneshot::Sender<()>>,
+    stop: watch::Sender<bool>,
     pub settings: Settings,
 }
 
@@ -158,13 +175,13 @@ impl Group {
         let shared = Arc::new(Mutex::new(Shared { members: HashMap::new(), status: Status::Starting }));
         let state = State { name: settings.name.clone(), color: settings.color, pos: None, target: None, pin: None };
         let (own, own_rx) = watch::channel(state);
-        let (stop, stop_rx) = oneshot::channel();
+        let (stop, stop_rx) = watch::channel(false);
         let thread_shared = shared.clone();
         let thread_settings = settings.clone();
         let spawned = std::thread::Builder::new().name("group".into()).spawn(move || {
             let shared = thread_shared.clone();
             let notify_err = notify.clone();
-            if let Err(e) = run(thread_settings, thread_shared, own_rx, stop_rx, notify) {
+            if let Err(e) = supervise(thread_settings, thread_shared, own_rx, stop_rx, notify) {
                 eprintln!("group: {e:#}");
                 shared.lock().unwrap().status = Status::Error(short_error(&e));
                 notify_err();
@@ -173,7 +190,7 @@ impl Group {
         if let Err(e) = spawned {
             shared.lock().unwrap().status = Status::Error(e.to_string());
         }
-        Group { shared, own, stop: Some(stop), settings }
+        Group { shared, own, stop, settings }
     }
 
     /// Shares our position (None: not in game / unknown).
@@ -230,9 +247,7 @@ impl Group {
 
 impl Drop for Group {
     fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
+        let _ = self.stop.send(true);
     }
 }
 
@@ -306,59 +321,151 @@ struct Ctx {
     own: watch::Receiver<State>,
     /// Every member id we know of, shared with peers.
     known: watch::Sender<Vec<EndpointId>>,
+    /// When each known id was last connected or seen in the DHT (for pruning).
+    alive: Mutex<HashMap<EndpointId, Instant>>,
     /// Relay URLs from the DHT record, so dialing works without address lookup.
     relays: Mutex<HashMap<EndpointId, RelayUrl>>,
     /// Last dial attempt per member.
     dialed: Mutex<HashMap<EndpointId, Instant>>,
+    /// Wakes the DHT loop at once, e.g. when the last link dropped.
+    rediscover: tokio::sync::Notify,
+    /// Why the DHT lookup or publish failed last time (None: it worked).
+    dht_problem: Mutex<Option<String>>,
     notify: Notify,
     verbose: bool,
 }
 
-fn run(
-    settings: Settings,
-    shared: Arc<Mutex<Shared>>,
-    own: watch::Receiver<State>,
-    stop: oneshot::Receiver<()>,
-    notify: Notify,
-) -> Result<()> {
-    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().thread_name("group-net").build()?;
-    rt.block_on(async move {
-        let mut builder = Endpoint::builder(presets::N0).alpns(vec![ALPN.to_vec()]);
-        if !settings.relay.trim().is_empty() {
-            let url: RelayUrl = settings.relay.trim().parse().context("invalid relay URL")?;
-            builder = builder.relay_mode(RelayMode::custom([url]));
-        }
-        let endpoint = builder.bind().await.context("cannot open network endpoint")?;
-        if settings.verbose {
-            eprintln!("group: endpoint {}", endpoint.id());
-        }
-        let ctx = Arc::new(Ctx {
-            endpoint: endpoint.clone(),
-            key: group_key(&settings.code),
-            shared: shared.clone(),
+impl Ctx {
+    fn new(endpoint: Endpoint, key: [u8; 32], shared: Arc<Mutex<Shared>>, own: watch::Receiver<State>, notify: Notify, verbose: bool) -> Ctx {
+        Ctx {
+            endpoint,
+            key,
+            shared,
             own,
             known: watch::channel(Vec::new()).0,
+            alive: Mutex::new(HashMap::new()),
             relays: Mutex::new(HashMap::new()),
             dialed: Mutex::new(HashMap::new()),
-            notify: notify.clone(),
-            verbose: settings.verbose,
-        });
-        let result = tokio::select! {
-            r = accept_loop(ctx.clone()) => r,
-            r = discovery_loop(ctx.clone(), dht_secret(&settings.code)) => r,
-            r = housekeeping(ctx.clone()) => r,
-            _ = stop => Ok(()),
-        };
-        endpoint.close().await;
-        result
+            rediscover: tokio::sync::Notify::new(),
+            dht_problem: Mutex::new(None),
+            notify,
+            verbose,
+        }
+    }
+}
+
+/// Our network key from `path`, created on first use. Any problem: a new key for this run.
+fn load_or_create_key(path: &Path, verbose: bool) -> iroh::SecretKey {
+    if let Ok(text) = std::fs::read_to_string(path) {
+        let hex = text.trim();
+        if hex.len() == 64 {
+            let mut bytes = [0u8; 32];
+            if hex
+                .as_bytes()
+                .chunks(2)
+                .zip(bytes.iter_mut())
+                .all(|(pair, b)| std::str::from_utf8(pair).ok().and_then(|p| u8::from_str_radix(p, 16).ok()).map(|v| *b = v).is_some())
+            {
+                return iroh::SecretKey::from_bytes(&bytes);
+            }
+        }
+        eprintln!("group: ignoring unreadable key file {}", path.display());
+    }
+    let key = iroh::SecretKey::generate();
+    let hex: String = key.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    if let Err(e) = write_private(path, &hex) {
+        eprintln!("group: cannot save key to {}: {e}", path.display());
+    } else if verbose {
+        eprintln!("group: new member key saved to {}", path.display());
+    }
+    key
+}
+
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(text.as_bytes())
+}
+
+/// Runs the group until it is left; restarts the network after failures.
+fn supervise(settings: Settings, shared: Arc<Mutex<Shared>>, own: watch::Receiver<State>, mut stop: watch::Receiver<bool>, notify: Notify) -> Result<()> {
+    // A broken relay URL does not heal by retrying.
+    let relay: Option<RelayUrl> = if settings.relay.trim().is_empty() { None } else { Some(settings.relay.trim().parse().context("invalid relay URL")?) };
+    let secret = settings.key_file.as_deref().map(|p| load_or_create_key(p, settings.verbose));
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().thread_name("group-net").build()?;
+    rt.block_on(async move {
+        let mut wait = RESTART_MIN;
+        loop {
+            let started = Instant::now();
+            let result = run(&settings, relay.clone(), secret.clone(), shared.clone(), own.clone(), stop.clone(), notify.clone()).await;
+            if *stop.borrow() {
+                return Ok(());
+            }
+            let e = result.err().unwrap_or_else(|| anyhow::anyhow!("network stopped"));
+            eprintln!("group: {e:#}; retrying in {wait} s");
+            {
+                let mut shared = shared.lock().unwrap();
+                shared.members.clear();
+                shared.status = Status::Error(format!("{}, neuer Versuch in {wait} s", short_error(&e)));
+            }
+            notify();
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
+                _ = stop.wait_for(|s| *s) => return Ok(()),
+            }
+            // A run that lasted a while was a fresh failure, not the same one again.
+            wait = if started.elapsed() > Duration::from_secs(300) { RESTART_MIN } else { (wait * 2).min(RESTART_MAX) };
+            shared.lock().unwrap().status = Status::Starting;
+            notify();
+        }
     })
+}
+
+/// One network session; returns only on failure or when `stop` is set.
+async fn run(
+    settings: &Settings,
+    relay: Option<RelayUrl>,
+    secret: Option<iroh::SecretKey>,
+    shared: Arc<Mutex<Shared>>,
+    own: watch::Receiver<State>,
+    mut stop: watch::Receiver<bool>,
+    notify: Notify,
+) -> Result<()> {
+    let mut builder = Endpoint::builder(presets::N0).alpns(vec![ALPN.to_vec()]);
+    if let Some(url) = relay {
+        builder = builder.relay_mode(RelayMode::custom([url]));
+    }
+    if let Some(secret) = secret {
+        builder = builder.secret_key(secret);
+    }
+    let endpoint = builder.bind().await.context("cannot open network endpoint")?;
+    if settings.verbose {
+        eprintln!("group: endpoint {}", endpoint.id());
+    }
+    let ctx = Arc::new(Ctx::new(endpoint.clone(), group_key(&settings.code), shared, own, notify, settings.verbose));
+    let result = tokio::select! {
+        r = accept_loop(ctx.clone()) => r,
+        r = discovery_loop(ctx.clone(), dht_secret(&settings.code)) => r,
+        r = housekeeping(ctx.clone()) => r,
+        _ = stop.wait_for(|s| *s) => Ok(()),
+    };
+    endpoint.close().await;
+    result
 }
 
 async fn accept_loop(ctx: Arc<Ctx>) -> Result<()> {
     while let Some(incoming) = ctx.endpoint.accept().await {
         let ctx = ctx.clone();
         tokio::spawn(async move {
-            let Ok(accepting) = incoming.accept() else { return };
+            let Ok(accepting) = incoming.accept() else {
+                return;
+            };
             match accepting.await {
                 Ok(conn) => {
                     if let Err(e) = ctx.clone().serve(conn, false).await {
@@ -387,9 +494,21 @@ impl Ctx {
         self.shared.lock().unwrap().members.get(id).is_some_and(|r| r.links > 0)
     }
 
-    fn learn(&self, id: EndpointId) {
+    fn alone(&self) -> bool {
+        !self.shared.lock().unwrap().members.values().any(|r| r.links > 0)
+    }
+
+    /// Remembers a member id. `fresh`: it is alive now (DHT entry or link), which
+    /// keeps it from being pruned; ids passed on by peers only count when new.
+    fn learn(&self, id: EndpointId, fresh: bool) {
         if id == self.me() {
             return;
+        }
+        {
+            let mut alive = self.alive.lock().unwrap();
+            if fresh || !alive.contains_key(&id) {
+                alive.insert(id, Instant::now());
+            }
         }
         self.known.send_if_modified(|ids| {
             if ids.contains(&id) {
@@ -404,7 +523,7 @@ impl Ctx {
     fn update_status(&self) {
         let mut shared = self.shared.lock().unwrap();
         let n = shared.members.values().filter(|r| r.links > 0).count();
-        let status = if n > 0 { Status::Connected(n) } else { Status::Searching };
+        let status = if n > 0 { Status::Connected(n) } else { Status::Searching(self.dht_problem.lock().unwrap().clone()) };
         if shared.status != status {
             shared.status = status;
             drop(shared);
@@ -419,7 +538,7 @@ impl Ctx {
         }
         {
             let mut dialed = self.dialed.lock().unwrap();
-            if dialed.get(&id).is_some_and(|t| t.elapsed() < Duration::from_secs(25)) {
+            if dialed.get(&id).is_some_and(|t| t.elapsed() < DIAL_COOLDOWN) {
                 return;
             }
             dialed.insert(id, Instant::now());
@@ -473,7 +592,7 @@ impl Ctx {
         if self.verbose {
             eprintln!("group: linked with {} ({})", remote.fmt_short(), if outgoing { "out" } else { "in" });
         }
-        self.learn(remote);
+        self.learn(remote, true);
         {
             let mut shared = self.shared.lock().unwrap();
             let r = shared.members.entry(remote).or_insert(Remote { state: None, seen: Instant::now(), links: 0, was_stale: false });
@@ -492,6 +611,13 @@ impl Ctx {
                 r.links = r.links.saturating_sub(1);
             }
         }
+        // Redial soon (a restarted member keeps its id) and look in the DHT at
+        // once if we are alone now (it may have come back with a new id).
+        self.alive.lock().unwrap().insert(remote, Instant::now());
+        self.dialed.lock().unwrap().remove(&remote);
+        if self.alone() {
+            self.rediscover.notify_one();
+        }
         self.update_status();
         (self.notify)();
         result
@@ -505,7 +631,9 @@ impl Ctx {
             anyhow::ensure!(len <= MAX_MESSAGE, "message too large");
             let mut buf = vec![0u8; len];
             recv.read_exact(&mut buf).await?;
-            let Ok(message) = serde_json::from_slice::<Message>(&buf) else { continue };
+            let Ok(message) = serde_json::from_slice::<Message>(&buf) else {
+                continue;
+            };
             match message {
                 Message::State { mut state } => {
                     state.name = state.name.chars().filter(|c| !c.is_control()).take(24).collect();
@@ -520,7 +648,7 @@ impl Ctx {
                 }
                 Message::Peers { ids } => {
                     for id in ids.iter().take(32).filter_map(|s| s.parse::<EndpointId>().ok()) {
-                        self.learn(id);
+                        self.learn(id, false);
                         self.dial(id);
                     }
                 }
@@ -599,13 +727,38 @@ async fn housekeeping(ctx: Arc<Ctx>) -> Result<()> {
         if changed {
             (ctx.notify)();
         }
-        if redial.elapsed() > Duration::from_secs(30) {
+        if redial.elapsed() >= REDIAL {
             redial = Instant::now();
+            prune(&ctx);
             let ids = ctx.known.borrow().clone();
             for id in ids {
                 ctx.dial(id);
             }
         }
+    }
+}
+
+/// Drops member ids that are gone for good (old sessions, members who left).
+fn prune(ctx: &Ctx) {
+    let dead: Vec<EndpointId> = {
+        let alive = ctx.alive.lock().unwrap();
+        ctx.known.borrow().iter().filter(|id| !ctx.connected(id) && alive.get(*id).is_none_or(|t| t.elapsed() > PRUNE)).copied().collect()
+    };
+    if dead.is_empty() {
+        return;
+    }
+    if ctx.verbose {
+        eprintln!("group: forgetting {} silent member id(s)", dead.len());
+    }
+    ctx.known.send_if_modified(|ids| {
+        let before = ids.len();
+        ids.retain(|id| !dead.contains(id));
+        ids.len() != before
+    });
+    for id in &dead {
+        ctx.alive.lock().unwrap().remove(id);
+        ctx.dialed.lock().unwrap().remove(id);
+        ctx.relays.lock().unwrap().remove(id);
     }
 }
 
@@ -670,7 +823,7 @@ fn build_packet(keypair: &pkarr::Keypair, entries: &[Entry], timestamp: pkarr::T
 /// Merges what the DHT knows with ourselves: drops old entries and our own old one.
 fn merge_entries(found: Vec<Entry>, me: Entry, now: u64) -> Vec<Entry> {
     let mut by_id: HashMap<EndpointId, Entry> = HashMap::new();
-    for e in found.into_iter().filter(|e| e.id != me.id && now.saturating_sub(e.time) < ENTRY_MAX_AGE && e.time <= now + 300) {
+    for e in found.into_iter().filter(|e| e.id != me.id && now.saturating_sub(e.time) < ENTRY_MAX_AGE && e.time <= now + ENTRY_MAX_AGE) {
         match by_id.get(&e.id) {
             Some(old) if old.time >= e.time => {}
             _ => {
@@ -693,58 +846,79 @@ async fn discovery_loop(ctx: Arc<Ctx>, secret: [u8; 32]) -> Result<()> {
     {
         let mut shared = ctx.shared.lock().unwrap();
         if shared.status == Status::Starting {
-            shared.status = Status::Searching;
+            shared.status = Status::Searching(None);
         }
     }
     (ctx.notify)();
+    let mut round = 0usize;
     loop {
-        // A member whose clock runs ahead may have stamped the record in our
-        // future; ours must still be newer or the DHT rejects it.
-        let mut timestamp = pkarr::Timestamp::now();
-        let found = match client.resolve(&keypair.public_key(), pkarr::ResolvePolicy::NetworkOnly).await {
-            Ok(packet) => {
-                if packet.timestamp() >= timestamp {
-                    timestamp = packet.timestamp() + 1;
-                }
-                read_entries(&packet)
-            }
-            Err(e) => {
-                if ctx.verbose {
-                    eprintln!("group: DHT lookup: {e}");
-                }
-                Vec::new()
-            }
-        };
-        let now = now_secs();
-        let relay = ctx.endpoint.addr().relay_urls().next().cloned();
-        let me = Entry { id: ctx.me(), time: now, relay };
-        let entries = merge_entries(found, me, now);
-        for e in entries.iter().skip(1) {
-            if let Some(url) = &e.relay {
-                ctx.relays.lock().unwrap().insert(e.id, url.clone());
-            }
-            ctx.learn(e.id);
-            ctx.dial(e.id);
+        let problem = discover_once(&ctx, &client, &keypair).await;
+        if let (Some((_, detail)), true) = (&problem, ctx.verbose) {
+            eprintln!("group: {detail}");
         }
-        if let Some(packet) = build_packet(&keypair, &entries, timestamp) {
-            match client.publish(&packet).await {
-                Ok(_) => {
-                    if ctx.verbose {
-                        eprintln!("group: DHT entry published ({} members listed)", entries.len());
-                    }
-                }
-                Err(e) => {
-                    if ctx.verbose {
-                        eprintln!("group: DHT publish: {e}");
-                    }
-                }
-            }
-        }
-        let alone = !ctx.shared.lock().unwrap().members.values().any(|r| r.links > 0);
+        *ctx.dht_problem.lock().unwrap() = problem.map(|(label, _)| label.to_string());
+        ctx.update_status();
+        (ctx.notify)();
         let mut jitter = [0u8; 1];
         let _ = getrandom::fill(&mut jitter);
-        let base = if alone { 20 } else { 150 };
-        tokio::time::sleep(Duration::from_secs(base + jitter[0] as u64 % 20)).await;
+        let delay = if ctx.alone() {
+            let d = ALONE_DELAYS[round.min(ALONE_DELAYS.len() - 1)];
+            round += 1;
+            Duration::from_millis(d * 1000 + jitter[0] as u64 * 20)
+        } else {
+            Duration::from_secs(CONNECTED_DELAY + jitter[0] as u64 % 20)
+        };
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => {}
+            _ = ctx.rediscover.notified() => {
+                if ctx.verbose {
+                    eprintln!("group: alone now, searching again");
+                }
+                round = 0;
+            }
+        }
+    }
+}
+
+/// One DHT round: read the group record, dial everyone in it, add ourselves.
+/// Returns what went wrong, if anything: (status text, log detail).
+async fn discover_once(ctx: &Arc<Ctx>, client: &pkarr::Client, keypair: &pkarr::Keypair) -> Option<(&'static str, String)> {
+    // A member whose clock runs ahead may have stamped the record in our
+    // future; ours must still be newer or the DHT rejects it.
+    let mut timestamp = pkarr::Timestamp::now();
+    let found = match client.resolve(&keypair.public_key(), pkarr::ResolvePolicy::NetworkOnly).await {
+        Ok(packet) => {
+            if packet.timestamp() >= timestamp {
+                timestamp = packet.timestamp() + 1;
+            }
+            read_entries(&packet)
+        }
+        // Nobody has written the record yet (or it expired): start it.
+        Err(pkarr::errors::ResolveError::NotFound) => Vec::new(),
+        // Lookup failed: writing now would replace the record with only us,
+        // hiding everyone in it. Try again soon instead.
+        Err(e) => return Some(("DHT nicht erreichbar", format!("DHT lookup failed: {e}"))),
+    };
+    let now = now_secs();
+    let relay = ctx.endpoint.addr().relay_urls().next().cloned();
+    let me = Entry { id: ctx.me(), time: now, relay };
+    let entries = merge_entries(found, me, now);
+    for e in entries.iter().skip(1) {
+        if let Some(url) = &e.relay {
+            ctx.relays.lock().unwrap().insert(e.id, url.clone());
+        }
+        ctx.learn(e.id, true);
+        ctx.dial(e.id);
+    }
+    let packet = build_packet(keypair, &entries, timestamp)?;
+    match client.publish(&packet).await {
+        Ok(_) => {
+            if ctx.verbose {
+                eprintln!("group: DHT entry published ({} members listed)", entries.len());
+            }
+            None
+        }
+        Err(e) => Some(("DHT-Eintrag fehlgeschlagen", format!("DHT publish failed: {e}"))),
     }
 }
 
@@ -760,6 +934,20 @@ mod tests {
         assert_eq!(normalize_code("ab cd-ef12 34"), "ABCDEF1234");
         assert_eq!(group_key("abcde-fghij"), group_key("ABCDEFGHIJ"));
         assert!(!code_valid("abc"));
+    }
+
+    #[test]
+    fn key_survives_restart() {
+        let dir = std::env::temp_dir().join(format!("scum-minimap-key-test-{}", std::process::id()));
+        let path = dir.join("sub/group-key");
+        let first = load_or_create_key(&path, false);
+        let second = load_or_create_key(&path, false);
+        assert_eq!(first.public(), second.public());
+        std::fs::write(&path, "garbage").unwrap();
+        let third = load_or_create_key(&path, false);
+        assert_ne!(first.public(), third.public());
+        assert_eq!(load_or_create_key(&path, false).public(), third.public());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -808,17 +996,8 @@ mod tests {
                         .unwrap();
                     let (own_tx, own) = watch::channel(State { name, color: None, pos: None, target: None, pin: None });
                     let notify: Notify = Arc::new(|| {});
-                    let ctx = Arc::new(Ctx {
-                        endpoint,
-                        key: group_key(&code),
-                        shared: Arc::new(Mutex::new(Shared { members: HashMap::new(), status: Status::Searching })),
-                        own,
-                        known: watch::channel(Vec::new()).0,
-                        relays: Mutex::new(HashMap::new()),
-                        dialed: Mutex::new(HashMap::new()),
-                        notify,
-                        verbose: true,
-                    });
+                    let shared = Arc::new(Mutex::new(Shared { members: HashMap::new(), status: Status::Searching(None) }));
+                    let ctx = Arc::new(Ctx::new(endpoint, group_key(&code), shared, own, notify, true));
                     tokio::spawn(accept_loop(ctx.clone()));
                     (ctx, own_tx)
                 }

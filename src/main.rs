@@ -107,6 +107,8 @@ fn group_cli(args: &[String]) -> Result<()> {
         name,
         color: group::parse_color(&config.group_color),
         relay: config.group_relay.trim().to_string(),
+        // Own id per run, so a test next to the running minimap is a second member.
+        key_file: None,
         verbose: true,
     };
     let g = group::Group::start(settings, Arc::new(|| {}));

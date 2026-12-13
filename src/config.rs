@@ -166,6 +166,7 @@ impl Config {
             name: self.group_name.trim().to_string(),
             color: crate::group::parse_color(&self.group_color),
             relay: self.group_relay.trim().to_string(),
+            key_file: Self::path().parent().map(|d| d.join("group-key")),
             verbose,
         })
     }
