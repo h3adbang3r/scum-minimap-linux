@@ -8,6 +8,7 @@ use std::process::Command;
 use std::sync::atomic::Ordering;
 
 pub use crate::focus::request_restart;
+pub use crate::screenshot::screenshot;
 
 /// The monitors for the settings window.
 pub fn monitors() -> Result<Vec<config::Monitor>> {

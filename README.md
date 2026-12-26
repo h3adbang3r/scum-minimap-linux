@@ -153,6 +153,15 @@ Testen ohne SCUM, z. B. auf einem zweiten Rechner:
 `scum-minimap group CODE Name "{X=-150000 Y=50000 Z=0|P=0 Y=90 R=0}"` tritt der Gruppe mit
 dieser Position bei und listet die Mitglieder.
 
+## Ingame-Uhr
+
+SCUM verrät einem Programm die Uhrzeit nicht, deshalb läuft die Minimap eine eigene Uhr mit dem Zeitfaktor aus `SCUM.log` (`scum.TimeOfDaySpeed`, Standard 3.84). Gestellt wird sie auf zwei Wegen:
+
+- von Hand: Einstellungen → Minimap → Ingame-Uhr, Zeit eintragen, „Stellen“.
+- automatisch: Schaust du im Spiel auf die Uhr, schreibt SCUM eine Zeile ins Log. Die Minimap macht dann ein paar Screenshots und liest die Uhrzeit-Meldung links am Bildschirm. Die Ziffern 2, 3 und 9 kennt sie, die übrigen lernt sie, sobald die Uhr einmal von Hand gestellt ist (gespeichert in `clock-digits.txt` neben der config).
+
+Unter KDE erlaubt KWin Screenshots nur Programmen mit einem Eintrag `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2` in ihrer Desktop-Datei; das Paket bringt ihn mit. Testen: `scum-minimap watch-test` starten und in SCUM ein paar Mal auf die Uhr schauen. Wetter zeigt SCUM nirgends an, das gibt es daher nicht.
+
 ## Einstellungen
 
 Im Startmenü unter **SCUM MiniMap Einstellungen**, mit `scum-minimap settings` oder über
