@@ -75,10 +75,6 @@ pub struct LogWatch {
     /// When the current log began without a map line so far.
     fresh_since: Option<Instant>,
     looked: Option<Instant>,
-    /// Time settings named in the log (kept across SCUM starts).
-    time: crate::clock::TimeSettings,
-    /// SCUM logged the line that comes with a look at the watch.
-    glance: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -89,21 +85,11 @@ const MAX_BACKLOG: u64 = 8 << 20;
 
 impl LogWatch {
     pub fn new() -> LogWatch {
-        LogWatch { path: None, id: None, offset: 0, partial: String::new(), scene: None, last_line: String::new(), fresh_since: None, looked: None, time: Default::default(), glance: false }
+        LogWatch { path: None, id: None, offset: 0, partial: String::new(), scene: None, last_line: String::new(), fresh_since: None, looked: None }
     }
 
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
-    }
-
-    /// Time speed, sunrise and sunset as far as the log named them.
-    pub fn time(&self) -> crate::clock::TimeSettings {
-        self.time
-    }
-
-    /// Whether the player looked at the watch since the last call.
-    pub fn take_glance(&mut self) -> bool {
-        std::mem::take(&mut self.glance)
     }
 
     /// The log line that decided the current state.
@@ -133,7 +119,6 @@ impl LogWatch {
             return self.state();
         };
         let id = file_id(&meta);
-        let backlog = self.id.is_none();
         if Some(id) != self.id || meta.len() < self.offset {
             // A new SCUM start wrote a new log.
             let first = self.id.is_none();
@@ -151,10 +136,6 @@ impl LogWatch {
         }
         if meta.len() > self.offset {
             self.read_new(&path, meta.len());
-            if backlog {
-                // Old looks at the watch are long over.
-                self.glance = false;
-            }
         }
         self.state()
     }
@@ -185,14 +166,6 @@ impl LogWatch {
         let Some(end) = self.partial.rfind('\n') else { return };
         let complete: String = self.partial.drain(..=end).collect();
         for line in complete.lines() {
-            if crate::watch::is_glance_line(line) {
-                self.glance = true;
-                continue;
-            }
-            if line.contains("[[scum.") {
-                self.time.apply_line(line);
-                continue;
-            }
             // SCUM quit: its last line says nothing about a running game.
             if line.to_ascii_lowercase().contains("log file closed") {
                 self.scene = None;
@@ -225,7 +198,6 @@ pub fn start(tx: EventSender, verbose: bool) {
     std::thread::spawn(move || {
         let mut watch = LogWatch::new();
         let mut last: Option<Option<Scene>> = None;
-        let mut time = crate::clock::TimeSettings::default();
         let mut announced = false;
         loop {
             // Decided by the log alone: under Proton the game process is not
@@ -235,18 +207,6 @@ pub fn start(tx: EventSender, verbose: bool) {
             if !announced && watch.path().is_some() {
                 eprintln!("game state: following {}", watch.path().unwrap().display());
                 announced = true;
-            }
-            if watch.take_glance() {
-                crate::watch::glance(&tx);
-            }
-            if watch.time() != time {
-                time = watch.time();
-                if verbose {
-                    eprintln!("game state: time settings {time:?}");
-                }
-                if tx.send(AppEvent::TimeSettings(time)).is_err() {
-                    return;
-                }
             }
             if last != Some(state) {
                 if verbose || last.is_some() {
@@ -262,8 +222,7 @@ pub fn start(tx: EventSender, verbose: bool) {
                     return;
                 }
             }
-            // Often enough to catch the watch message while it shows.
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(Duration::from_secs(1));
         }
     });
 }
