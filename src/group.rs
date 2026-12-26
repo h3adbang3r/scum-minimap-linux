@@ -59,6 +59,8 @@ pub const PALETTE: [[u8; 3]; 8] = [
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub code: String,
+    /// How we call this group in our own status lines ("Gruppe", "Clan", …).
+    pub label: String,
     pub name: String,
     /// None: colour picked from the member id.
     pub color: Option<[u8; 3]>,
@@ -115,13 +117,18 @@ pub enum Status {
 
 impl Status {
     pub fn label(&self) -> String {
+        self.label_for("Gruppe")
+    }
+
+    /// Status line for the group we call `group`.
+    pub fn label_for(&self, group: &str) -> String {
         match self {
-            Status::Starting => "Gruppe: verbinde …".into(),
-            Status::Searching(None) => "Gruppe: suche Mitglieder".into(),
-            Status::Searching(Some(why)) => format!("Gruppe: suche Mitglieder ({why})"),
-            Status::Connected(1) => "Gruppe: 1 Mitglied verbunden".into(),
-            Status::Connected(n) => format!("Gruppe: {n} Mitglieder verbunden"),
-            Status::Error(e) => format!("Gruppe: Fehler ({e})"),
+            Status::Starting => format!("{group}: verbinde …"),
+            Status::Searching(None) => format!("{group}: suche Mitglieder"),
+            Status::Searching(Some(why)) => format!("{group}: suche Mitglieder ({why})"),
+            Status::Connected(1) => format!("{group}: 1 Mitglied verbunden"),
+            Status::Connected(n) => format!("{group}: {n} Mitglieder verbunden"),
+            Status::Error(e) => format!("{group}: Fehler ({e})"),
         }
     }
 }
@@ -251,9 +258,58 @@ impl Drop for Group {
     }
 }
 
+/// One group in the members card of the full map.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupCard {
+    /// "Clan: 2 Mitglieder verbunden".
+    pub status: String,
+    /// Indices into the merged member list.
+    pub members: Vec<usize>,
+}
+
+/// Merges the members of all our groups into one list to draw and one card per
+/// group. Someone who is in two of our groups shows up once on the map (same
+/// name and same position, or one copy greyed out) but in both cards.
+pub fn merge_groups(groups: Vec<(String, Vec<Member>)>) -> (Vec<Member>, Vec<GroupCard>) {
+    let mut all: Vec<Member> = Vec::new();
+    let mut cards = Vec::new();
+    for (status, members) in groups {
+        let mut indices = Vec::new();
+        for m in members {
+            // Two members of the same group are two people, even with the same name.
+            let same = all.iter().enumerate().position(|(i, o)| {
+                !indices.contains(&i) && o.name.to_lowercase() == m.name.to_lowercase() && (o.position == m.position || o.stale || m.stale)
+            });
+            let i = match same {
+                Some(i) => {
+                    if all[i].stale && !m.stale {
+                        all[i] = m;
+                    }
+                    i
+                }
+                _ => {
+                    all.push(m);
+                    all.len() - 1
+                }
+            };
+            indices.push(i);
+        }
+        cards.push(GroupCard { status, members: indices });
+    }
+    (all, cards)
+}
+
 /// Uppercase letters and digits only, so "abcde-12345" and "ABCDE 12345" are the same group.
 pub fn normalize_code(code: &str) -> String {
     code.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect()
+}
+
+/// Where our network key for the group with `code` is kept: one key per group,
+/// because each group runs its own endpoint and an id must not be online twice.
+pub fn key_file(config_dir: &Path, code: &str) -> PathBuf {
+    let hash = blake3::derive_key("scum-minimap 2026-12 group key file v1", normalize_code(code).as_bytes());
+    let name: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+    config_dir.join("group-keys").join(name)
 }
 
 /// A code is long enough to be hard to guess.
@@ -934,6 +990,9 @@ mod tests {
         assert_eq!(normalize_code("ab cd-ef12 34"), "ABCDEF1234");
         assert_eq!(group_key("abcde-fghij"), group_key("ABCDEFGHIJ"));
         assert!(!code_valid("abc"));
+        let dir = Path::new("/cfg");
+        assert_eq!(key_file(dir, "abcde-fghij"), key_file(dir, "ABCDEFGHIJ"));
+        assert_ne!(key_file(dir, "ABCDEFGHIJ"), key_file(dir, "ABCDEFGHIK"));
     }
 
     #[test]
@@ -948,6 +1007,27 @@ mod tests {
         assert_ne!(first.public(), third.public());
         assert_eq!(load_or_create_key(&path, false).public(), third.public());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn same_person_in_two_groups_drawn_once() {
+        let m = |name: &str, x: f64, stale: bool| Member {
+            name: name.into(),
+            color: PALETTE[0],
+            position: Some(Position { x, y: 0.0, z: 0.0, yaw: 0.0 }),
+            target: None,
+            pin: None,
+            stale,
+        };
+        let (all, cards) = merge_groups(vec![
+            ("Clan".into(), vec![m("Anna", 1.0, false), m("Bob", 2.0, false), m("Bob", 3.0, false)]),
+            ("Freunde".into(), vec![m("anna", 1.0, false), m("Bob", 9.0, true), m("Carl", 4.0, false)]),
+        ]);
+        // Anna in both groups, the stale Bob copy joins a Bob, Carl is new.
+        assert_eq!(all.len(), 4);
+        assert_eq!(cards[0].members, [0, 1, 2]);
+        assert_eq!(cards[1].members, [0, 1, 3]);
+        assert!(!all[1].stale);
     }
 
     #[test]

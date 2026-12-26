@@ -99,10 +99,11 @@ fn main() -> ExitCode {
 /// `group [code] [name] [position]`: joins like the overlay does and prints the members.
 fn group_cli(args: &[String]) -> Result<()> {
     let config = config::Config::load()?;
-    let code = args.first().cloned().unwrap_or_else(|| config.group_code.clone());
+    let code = args.first().cloned().or_else(|| config.groups.iter().find(|g| g.enabled).map(|g| g.code.clone())).unwrap_or_default();
     anyhow::ensure!(group::code_valid(&code), "group code missing or shorter than 8 letters/digits");
     let name = args.get(1).cloned().unwrap_or_else(|| if config.group_name.is_empty() { "Test".into() } else { config.group_name.clone() });
     let settings = group::Settings {
+        label: "Gruppe".into(),
         code,
         name,
         color: group::parse_color(&config.group_color),
@@ -159,7 +160,16 @@ fn render_test(args: &[String]) -> Result<()> {
                 stale: name.ends_with('?'),
             });
         }
-        r.group_status = Some(group::Status::Connected(r.group.len()).label());
+        // SCUM_MINIMAP_TEST_GROUPS="Clan,Freunde": members split round-robin into these groups.
+        let names: Vec<String> = std::env::var("SCUM_MINIMAP_TEST_GROUPS").map(|g| g.split(',').map(|n| n.trim().to_string()).collect()).unwrap_or_else(|_| vec!["Gruppe".into()]);
+        r.group_cards = names
+            .iter()
+            .enumerate()
+            .map(|(g, name)| {
+                let members: Vec<usize> = (0..r.group.len()).filter(|i| i % names.len() == g).collect();
+                group::GroupCard { status: group::Status::Connected(members.len()).label_for(name), members }
+            })
+            .collect();
         if let Ok(roads) = nav::Roads::load(&config.data_dir()) {
             for (i, m) in r.group.iter().enumerate() {
                 if let (Some(p), Some(t)) = (m.position, &m.target) {

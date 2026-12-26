@@ -133,9 +133,9 @@ pub struct App {
     /// Positions received since the platform last asked (for its log).
     pub positions: u32,
     requests: Vec<Request>,
-    /// Position sharing with the group (None: off).
-    group: Option<crate::group::Group>,
-    /// Set by the group's network thread when members changed.
+    /// Position sharing, one connection per group we are in (empty: off).
+    groups: Vec<crate::group::Group>,
+    /// Set by a group's network thread when members changed.
     group_changed: Arc<AtomicBool>,
     /// Our marker for the group (kept when the group restarts).
     pin: Option<Target>,
@@ -185,7 +185,7 @@ impl App {
             output: String::new(),
             positions: 0,
             requests: Vec::new(),
-            group: None,
+            groups: Vec::new(),
             group_changed: Arc::new(AtomicBool::new(false)),
             pin: None,
         };
@@ -228,7 +228,7 @@ impl App {
                     self.status = Status::Tracking;
                 }
                 self.player = Some(p);
-                if let Some(g) = &self.group {
+                for g in &self.groups {
                     g.publish(Some(p));
                 }
                 self.update_route();
@@ -263,7 +263,7 @@ impl App {
                     self.shown = None;
                     self.player = None;
                     self.route = None;
-                    if let Some(g) = &self.group {
+                    for g in &self.groups {
                         g.publish(None);
                     }
                     if self.status == Status::Tracking {
@@ -436,34 +436,42 @@ impl App {
         self.dirty = true;
     }
 
-    /// Starts, restarts (other code, name, colour) or stops the group connection.
+    /// Joins, restarts (other code, name, colour) or leaves groups so they
+    /// match the settings; groups whose settings did not change keep running.
     fn update_group(&mut self) {
         let verbose = std::env::args().any(|a| a == "--verbose" || a == "-v");
         let wanted = self.config.group_settings(verbose);
-        if self.group.as_ref().map(|g| &g.settings) == wanted.as_ref() {
+        if self.groups.iter().map(|g| &g.settings).eq(wanted.iter()) {
             return;
         }
-        let was_on = self.group.is_some();
-        self.group = None;
-        self.renderer.group.clear();
-        self.renderer.group_status = None;
-        if let Some(settings) = wanted {
-            eprintln!("group: joining");
+        let was_on = !self.groups.is_empty();
+        let mut old: Vec<crate::group::Group> = std::mem::take(&mut self.groups);
+        for settings in wanted {
+            // A new label alone does not need a new connection.
+            if let Some(i) = old.iter().position(|g| crate::group::Settings { label: settings.label.clone(), ..g.settings.clone() } == settings) {
+                let mut group = old.remove(i);
+                group.settings.label = settings.label;
+                self.groups.push(group);
+                continue;
+            }
+            eprintln!("group: joining {}", settings.label);
             let flag = self.group_changed.clone();
             let group = crate::group::Group::start(settings, Arc::new(move || flag.store(true, Ordering::SeqCst)));
             if let Some(p) = self.player {
                 group.publish(Some(p));
             }
-            self.renderer.group_status = Some(group.status().label());
-            self.group = Some(group);
-            self.publish_group_points();
-        } else if was_on {
+            self.groups.push(group);
+        }
+        for g in &old {
+            eprintln!("group: leaving {}", g.settings.label);
+        }
+        drop(old);
+        if self.groups.is_empty() && was_on {
             eprintln!("group: off");
         }
-        self.dirty = true;
-        if let Some(m) = &mut self.map {
-            m.dirty = true;
-        }
+        self.publish_group_points();
+        self.group_changed.store(true, Ordering::SeqCst);
+        self.refresh_group();
     }
 
     /// Our colour as the others see it (automatic colours are only known to them).
@@ -473,14 +481,16 @@ impl App {
 
     /// Shares our target (if allowed) and marker, and draws our marker.
     fn publish_group_points(&mut self) {
-        let Some(group) = &self.group else {
+        if self.groups.is_empty() {
             self.renderer.own_pin = None;
             return;
-        };
+        }
         let target = self.target.as_ref().filter(|_| self.config.group_share_nav).map(|t| crate::group::SharedPoint::new(t.point, &t.name));
-        group.publish_target(target);
         let pin = self.pin.as_ref().map(|p| crate::group::SharedPoint::new(p.point, &p.name));
-        group.publish_pin(pin.clone());
+        for group in &self.groups {
+            group.publish_target(target.clone());
+            group.publish_pin(pin.clone());
+        }
         self.renderer.own_pin = pin.map(|p| (p, self.own_color()));
         if let Some(map) = &mut self.map {
             map.dirty = true;
@@ -488,14 +498,15 @@ impl App {
         self.dirty = true;
     }
 
-    /// Takes the latest members and status from the group's network thread.
+    /// Takes the latest members and status from the groups' network threads.
     fn refresh_group(&mut self) {
         if !self.group_changed.swap(false, Ordering::SeqCst) {
             return;
         }
-        let Some(group) = &self.group else { return };
-        self.renderer.group = group.members();
-        self.renderer.group_status = Some(group.status().label());
+        let lists: Vec<(String, Vec<crate::group::Member>)> = self.groups.iter().map(|g| (g.status().label_for(&g.settings.label), g.members())).collect();
+        let (members, cards) = crate::group::merge_groups(lists);
+        self.renderer.group = members;
+        self.renderer.group_cards = cards;
         // Routes of members who share their navigation, on our road graph.
         self.renderer.group_routes = self
             .renderer

@@ -328,7 +328,7 @@ impl Renderer {
         }
         let left = r.left() + 42.0 * s;
         // With a group: a button that shares the target as group marker.
-        let group = self.group_status.is_some();
+        let group = !self.group_cards.is_empty();
         let pinned = self.own_pin.as_ref().is_some_and(|(p, _)| (p.x, p.y) == nav.target.point);
         let text_w = width - 42.0 * s - if group { 196.0 } else { 70.0 } * s;
         self.draw_text(pm, "ZIEL", left, r.top() + 22.0 * s, 12.0 * s, MUTED, None);
