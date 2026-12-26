@@ -13,7 +13,6 @@ mod nav;
 mod render;
 mod settings;
 mod typing;
-mod watch;
 
 // Linux: Wayland layer shell, KWin, evdev/uinput, X11/Wayland clipboard.
 #[cfg(target_os = "linux")]
@@ -26,8 +25,6 @@ mod input;
 mod outputs;
 #[cfg(target_os = "linux")]
 mod overlay;
-#[cfg(target_os = "linux")]
-mod screenshot;
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod platform;
@@ -54,8 +51,6 @@ Usage:
   scum-minimap group [CODE] [NAME] [POSITION]
                                   join a group without SCUM and list its members (testing)
   scum-minimap render-test POS OUT.png [METRES] [rotate|map|scum]
-  scum-minimap watch-test [IMAGE.png]
-                                  read SCUM's watch message from a picture, or from the screen for 15 s
 
 Config: ~/.config/scum-minimap/config.toml (created on first start)";
 
@@ -71,8 +66,6 @@ Usage:
   scum-minimap group [CODE] [NAME] [POSITION]
                                   join a group without SCUM and list its members (testing)
   scum-minimap render-test POS OUT.png [METRES] [rotate|map|scum]
-  scum-minimap watch-test [IMAGE.png]
-                                  read SCUM's watch message from a picture, or from the screen for 15 s
 
 Config: %APPDATA%\\scum-minimap\\config.toml (created on first start)
 Log:    %LOCALAPPDATA%\\scum-minimap\\scum-minimap.log";
@@ -89,7 +82,6 @@ fn main() -> ExitCode {
         Some("clipboard") => clipboard(),
         Some("group") => group_cli(&args[2..]),
         Some("render-test") => render_test(&args[2..]),
-        Some("watch-test") => watch_test(&args[2..]),
         Some("-h") | Some("--help") | Some("help") => {
             println!("{HELP}");
             Ok(())
@@ -147,61 +139,6 @@ fn group_cli(args: &[String]) -> Result<()> {
 }
 
 /// `render-test <copy-location-text> <out.png> [view_metres] [rotate|map|scum]`
-/// Reads the watch message from a picture or, without one, from screenshots
-/// of every monitor for 15 seconds (look at the watch in SCUM meanwhile).
-fn watch_test(args: &[String]) -> Result<()> {
-    let mut digits = watch::Digits::load();
-    println!("bekannte Ziffern: {}", digits.known());
-    let mut check = |img: &watch::Image, name: &str| -> bool {
-        let Some(glyphs) = watch::find_time(img) else { return false };
-        let time = digits.read(&glyphs, None);
-        println!("{name}: Uhrzeit-Meldung gefunden, gelesen: {}", time.map_or("(Ziffern noch unbekannt)".into(), clock::format_hm));
-        for (g, hex) in glyphs.iter().zip(watch::describe(&glyphs)) {
-            println!("{}{hex}\n", watch::ascii(g));
-        }
-        true
-    };
-    if let Some(path) = args.first() {
-        let img = image::open(path).with_context(|| format!("cannot read {path}"))?.to_rgba8();
-        let img = watch::Image { width: img.width(), height: img.height(), rgba: img.into_raw() };
-        if !check(&img, path) {
-            println!("{path}: keine Uhrzeit-Meldung gefunden");
-        }
-        return Ok(());
-    }
-    let monitors: Vec<String> = platform::monitors()?.into_iter().map(|m| m.name).collect();
-    println!("Schau in SCUM jetzt ein paar Mal auf die Uhr (15 Sekunden, Monitore: {}).", monitors.join(", "));
-    let start = std::time::Instant::now();
-    let mut found = false;
-    let mut last_error = String::new();
-    while start.elapsed().as_secs() < 15 {
-        for name in &monitors {
-            match platform::screenshot(name) {
-                Ok(img) => {
-                    if check(&img, name) {
-                        found = true;
-                        let out = std::env::temp_dir().join(format!("scum-minimap-watch-{name}.png"));
-                        let _ = image::save_buffer(&out, &img.rgba, img.width, img.height, image::ExtendedColorType::Rgba8);
-                        println!("Bild gespeichert: {}", out.display());
-                    }
-                }
-                Err(e) => {
-                    if e.to_string() != last_error {
-                        println!("{name}: {e:#}");
-                        last_error = e.to_string();
-                    }
-                }
-            }
-        }
-        if found {
-            return Ok(());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(400));
-    }
-    println!("Keine Uhrzeit-Meldung gefunden.");
-    Ok(())
-}
-
 fn render_test(args: &[String]) -> Result<()> {
     let config = config::Config::default();
     let pos = data::Position::parse(args.first().context("position text missing")?).context("invalid position")?;

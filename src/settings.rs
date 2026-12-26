@@ -311,11 +311,6 @@ impl SettingsApp {
             if self.config.map_opacity == self.saved.map_opacity {
                 self.config.map_opacity = disk.map_opacity;
             }
-            // The minimap sets the clock from the watch message meanwhile.
-            if self.config.clock_set_unix == self.saved.clock_set_unix {
-                self.config.clock_set_game = disk.clock_set_game;
-                self.config.clock_set_unix = disk.clock_set_unix;
-            }
         }
         match self.config.save() {
             Ok(()) => {
@@ -438,13 +433,6 @@ impl SettingsApp {
             row(ui, "Uhrzeit auf der Minimap zeigen", Some("Rechts unten in der Infozeile, mit Sonne oder Mond."), |ui| {
                 toggle(ui, &mut self.config.clock_enabled)
             });
-            separator(ui);
-            row(
-                ui,
-                "Automatisch stellen, wenn du auf die Uhr schaust",
-                Some("Die Minimap liest die Uhrzeit-Meldung vom Bildschirm. Neue Ziffern lernt sie, sobald die Uhr einmal von Hand gestellt ist."),
-                |ui| toggle(ui, &mut self.config.clock_from_watch),
-            );
             separator(ui);
             row(ui, "Uhr stellen", Some("Uhrzeit von der Armbanduhr im Spiel eintragen (z. B. 14:30) und „Stellen“ drücken."), |ui| {
                 let stellen = button(ui, "Stellen", true, crate::clock::parse_time(&self.clock_input).is_some());

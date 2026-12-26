@@ -6,7 +6,6 @@ mod input;
 mod keys;
 mod overlay;
 pub mod system;
-pub use system::screenshot;
 mod wheel;
 
 use crate::app::Shared;

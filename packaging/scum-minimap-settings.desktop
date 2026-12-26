@@ -3,9 +3,7 @@ Type=Application
 Name=SCUM MiniMap Einstellungen
 Name[en]=SCUM MiniMap Settings
 Comment=Monitor, Position, Größe und Tasten der SCUM-Minimap
-Exec=/usr/bin/scum-minimap settings
-# KWin allows screenshots (reading the watch message) only to programs listed like this.
-X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
+Exec=scum-minimap settings
 Icon=preferences-desktop-display
 Categories=Game;Settings;
 Terminal=false
