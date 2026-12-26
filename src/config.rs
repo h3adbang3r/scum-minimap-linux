@@ -88,6 +88,14 @@ pub struct Config {
     pub group_relay: String,
     /// Show our navigation target and route to the group.
     pub group_share_nav: bool,
+    /// Show SCUM's in-game time on the minimap (once it is set).
+    pub clock_enabled: bool,
+    /// In-game second of the day the clock was set to …
+    pub clock_set_game: f64,
+    /// … and when (seconds since 1970; 0: never set).
+    pub clock_set_unix: f64,
+    /// In-game seconds per real second; 0: from SCUM.log (scum.TimeOfDaySpeed).
+    pub clock_speed: f64,
 }
 
 impl Default for Config {
@@ -132,6 +140,10 @@ impl Default for Config {
             group_color: String::new(),
             group_relay: String::new(),
             group_share_nav: true,
+            clock_enabled: true,
+            clock_set_game: 0.0,
+            clock_set_unix: 0.0,
+            clock_speed: 0.0,
         }
     }
 }
