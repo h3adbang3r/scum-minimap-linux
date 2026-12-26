@@ -96,6 +96,9 @@ pub struct Config {
     pub clock_set_unix: f64,
     /// In-game seconds per real second; 0: from SCUM.log (scum.TimeOfDaySpeed).
     pub clock_speed: f64,
+    /// Set the clock from SCUM's watch message on screen (screenshot when the
+    /// log says the player looked at the watch).
+    pub clock_from_watch: bool,
 }
 
 impl Default for Config {
@@ -144,6 +147,7 @@ impl Default for Config {
             clock_set_game: 0.0,
             clock_set_unix: 0.0,
             clock_speed: 0.0,
+            clock_from_watch: true,
         }
     }
 }

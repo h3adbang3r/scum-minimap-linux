@@ -77,6 +77,8 @@ pub struct LogWatch {
     looked: Option<Instant>,
     /// Time settings named in the log (kept across SCUM starts).
     time: crate::clock::TimeSettings,
+    /// SCUM logged the line that comes with a look at the watch.
+    glance: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -87,7 +89,7 @@ const MAX_BACKLOG: u64 = 8 << 20;
 
 impl LogWatch {
     pub fn new() -> LogWatch {
-        LogWatch { path: None, id: None, offset: 0, partial: String::new(), scene: None, last_line: String::new(), fresh_since: None, looked: None, time: Default::default() }
+        LogWatch { path: None, id: None, offset: 0, partial: String::new(), scene: None, last_line: String::new(), fresh_since: None, looked: None, time: Default::default(), glance: false }
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -97,6 +99,11 @@ impl LogWatch {
     /// Time speed, sunrise and sunset as far as the log named them.
     pub fn time(&self) -> crate::clock::TimeSettings {
         self.time
+    }
+
+    /// Whether the player looked at the watch since the last call.
+    pub fn take_glance(&mut self) -> bool {
+        std::mem::take(&mut self.glance)
     }
 
     /// The log line that decided the current state.
@@ -126,6 +133,7 @@ impl LogWatch {
             return self.state();
         };
         let id = file_id(&meta);
+        let backlog = self.id.is_none();
         if Some(id) != self.id || meta.len() < self.offset {
             // A new SCUM start wrote a new log.
             let first = self.id.is_none();
@@ -143,6 +151,10 @@ impl LogWatch {
         }
         if meta.len() > self.offset {
             self.read_new(&path, meta.len());
+            if backlog {
+                // Old looks at the watch are long over.
+                self.glance = false;
+            }
         }
         self.state()
     }
@@ -173,6 +185,10 @@ impl LogWatch {
         let Some(end) = self.partial.rfind('\n') else { return };
         let complete: String = self.partial.drain(..=end).collect();
         for line in complete.lines() {
+            if crate::watch::is_glance_line(line) {
+                self.glance = true;
+                continue;
+            }
             if line.contains("[[scum.") {
                 self.time.apply_line(line);
                 continue;
@@ -220,6 +236,9 @@ pub fn start(tx: EventSender, verbose: bool) {
                 eprintln!("game state: following {}", watch.path().unwrap().display());
                 announced = true;
             }
+            if watch.take_glance() {
+                crate::watch::glance(&tx);
+            }
             if watch.time() != time {
                 time = watch.time();
                 if verbose {
@@ -243,7 +262,8 @@ pub fn start(tx: EventSender, verbose: bool) {
                     return;
                 }
             }
-            std::thread::sleep(Duration::from_secs(1));
+            // Often enough to catch the watch message while it shows.
+            std::thread::sleep(Duration::from_millis(250));
         }
     });
 }

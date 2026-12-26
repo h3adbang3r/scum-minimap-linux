@@ -46,6 +46,8 @@ pub enum AppEvent {
     Scene(Option<Scene>),
     /// Time speed, sunrise and sunset from SCUM's log.
     TimeSettings(crate::clock::TimeSettings),
+    /// The four digits of SCUM's watch message and when the screenshot was taken.
+    WatchGlyphs(Box<[crate::watch::Glyph; 4]>, f64),
 }
 
 /// How worker threads reach the overlay's event loop.
@@ -145,6 +147,8 @@ pub struct App {
     time: crate::clock::TimeSettings,
     /// Clock text last drawn (redraw when the minute changes).
     clock_drawn: Option<String>,
+    /// Digits of SCUM's watch message learned so far.
+    digits: crate::watch::Digits,
 }
 
 const KICK_EVERY: Duration = Duration::from_secs(5);
@@ -196,6 +200,7 @@ impl App {
             pin: None,
             time: Default::default(),
             clock_drawn: None,
+            digits: crate::watch::Digits::load(),
         };
         app.update_group();
         Ok(app)
@@ -259,6 +264,7 @@ impl App {
                 }
             }
             AppEvent::CloseMap => self.close_map(),
+            AppEvent::WatchGlyphs(glyphs, at) => self.watch_read(&glyphs, at),
             AppEvent::TimeSettings(time) => {
                 self.time = time;
                 self.dirty = true;
@@ -582,6 +588,8 @@ impl App {
         if self.ticks % 30 == 0 {
             self.reload_config();
             self.check_new_version();
+            crate::watch::set_output(&self.wanted_output());
+            crate::watch::set_active(self.config.clock_enabled && self.config.clock_from_watch && self.game_focused && !self.in_menu());
             if self.clock().map(|c| c.0) != self.clock_drawn {
                 self.dirty = true;
             }
@@ -640,6 +648,29 @@ impl App {
     /// The in-game time ("14:05", daylight) once the player has set the clock.
     fn clock(&self) -> Option<(String, bool)> {
         clock_now(&self.config, &self.time).map(|s| (crate::clock::format_hm(s), crate::clock::is_day(s, &self.time)))
+    }
+
+    /// SCUM's watch message was on screen: set the clock from it.
+    fn watch_read(&mut self, glyphs: &[crate::watch::Glyph; 4], at: f64) {
+        let speed = clock_speed(&self.config, &self.time);
+        let predicted = (self.config.clock_set_unix > 0.0)
+            .then(|| crate::clock::game_seconds(self.config.clock_set_game, self.config.clock_set_unix, speed, at));
+        let Some(minute_start) = self.digits.read(glyphs, predicted) else {
+            eprintln!("watch: message seen, digits not known yet ({})", self.digits.known());
+            return;
+        };
+        // The running clock is finer than a minute: keep it while it shows the same minute.
+        if predicted.is_some_and(|p| (p - minute_start).rem_euclid(crate::clock::DAY) < 60.0) {
+            return;
+        }
+        eprintln!("watch: clock set to {}", crate::clock::format_hm(minute_start));
+        self.config.clock_set_game = minute_start + 30.0;
+        self.config.clock_set_unix = at;
+        if let Err(e) = self.config.save() {
+            eprintln!("watch: cannot save the clock: {e:#}");
+        }
+        self.config_mtime = Config::modified();
+        self.dirty = true;
     }
 
     /// The platform showed the picture [`App::minimap_due`] asked for.
