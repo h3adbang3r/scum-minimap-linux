@@ -28,6 +28,8 @@ pub struct Frame<'a> {
     pub view_metres: f64,
     pub rotate: bool,
     pub nav: Option<Nav<'a>>,
+    /// In-game time ("14:05") and whether it is daylight; `None`: clock not set.
+    pub clock: Option<(String, bool)>,
 }
 
 /// Active navigation: target and the current route to it.
@@ -592,6 +594,17 @@ impl Renderer {
             }
             (_, None) => ("Warte auf Position…".to_string(), "Copy Location in SCUM belegen".to_string()),
         };
+        // In-game time at the right of the first line, with a sun or moon.
+        let mut room = self.size as f32 - 22.0;
+        if let Some((time, day)) = &frame.clock {
+            let color = if *day { [255, 205, 120] } else { [150, 185, 255] };
+            let w = self.text_width(time, 16.0);
+            let x = self.size as f32 - 10.0 - w;
+            self.draw_text(pm, time, x, top + 19.0, 16.0, color, None);
+            draw_sky_icon(pm, x - 10.0, top + 13.5, *day, color);
+            room = x - 32.0;
+        }
+        let line1 = fit(&line1, room, |t| self.text_width(t, 16.0));
         self.draw_text(pm, &line1, 12.0, top + 19.0, 16.0, [233, 238, 242], None);
         self.draw_text(pm, &line2, 12.0, top + 38.0, 13.0, [150, 160, 170], None);
     }
@@ -649,6 +662,54 @@ fn blend_glyph(pm: &mut Pixmap, coverage: &[u8], gw: usize, gh: usize, gx: i32, 
 }
 
 /// Draw order of place names: cities, towns, villages, then other named places.
+/// Cuts `text` with "…" so it is at most `width` wide.
+fn fit(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> String {
+    if measure(text) <= width {
+        return text.to_string();
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let t: String = chars.iter().collect::<String>().trim_end().to_string() + "…";
+        if measure(&t) <= width {
+            return t;
+        }
+    }
+    String::new()
+}
+
+/// Small sun (day) or crescent moon (night) centred at x, y.
+fn draw_sky_icon(pm: &mut Pixmap, x: f32, y: f32, day: bool, c: [u8; 3]) {
+    let color = Color::from_rgba8(c[0], c[1], c[2], 255);
+    if day {
+        if let Some(disc) = PathBuilder::from_circle(x, y, 3.6) {
+            pm.fill_path(&disc, &paint(color), FillRule::Winding, Transform::identity(), None);
+        }
+        let mut pb = PathBuilder::new();
+        for i in 0..8 {
+            let a = i as f32 * std::f32::consts::FRAC_PI_4;
+            pb.move_to(x + a.cos() * 5.3, y + a.sin() * 5.3);
+            pb.line_to(x + a.cos() * 7.3, y + a.sin() * 7.3);
+        }
+        if let Some(rays) = pb.finish() {
+            let mut stroke = Stroke::default();
+            stroke.width = 1.4;
+            stroke.line_cap = tiny_skia::LineCap::Round;
+            pm.stroke_path(&rays, &paint(color), &stroke, Transform::identity(), None);
+        }
+    } else {
+        // Crescent: a disc with an offset disc cut away.
+        let mut mask = Mask::new(pm.width(), pm.height()).expect("mask");
+        if let Some(cut) = PathBuilder::from_circle(x + 3.2, y - 2.0, 5.2) {
+            mask.fill_path(&cut, FillRule::Winding, true, Transform::identity());
+            mask.invert();
+        }
+        if let Some(disc) = PathBuilder::from_circle(x, y, 6.0) {
+            pm.fill_path(&disc, &paint(color), FillRule::Winding, Transform::identity(), Some(&mask));
+        }
+    }
+}
+
 fn label_rank(category: i32, title: &str) -> u8 {
     match category {
         26 if title.contains("City") || title == "Novigrad" => 0,
