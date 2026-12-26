@@ -128,9 +128,15 @@ zum Gruppenmarker: eine Stecknadel mit Namen, die bleibt, auch wenn die Navigati
 Rechtsklick auf einen fremden Marker oder ein fremdes Ziel übernimmt es als eigenes Ziel.
 Marker und Ziele erscheinen auf Minimap, großer Karte und über SCUMs eigener Karte.
 
-Einrichten unter **Einstellungen → Gruppe**: einer drückt **Neu**, schickt den Gruppencode
-(z. B. `K7QPM-XR4TB`) an die anderen, alle tragen denselben Code ein, einen Namen und
-schalten **Position mit der Gruppe teilen** ein. Fertig.
+Einrichten unter **Einstellungen → Gruppen**: einer drückt **Gruppe hinzufügen** (das erzeugt
+einen Code wie `K7QPM-XR4TB`) und schickt den Code an die anderen, alle tragen denselben Code
+ein, einen Namen und schalten **Position mit deinen Gruppen teilen** ein. Fertig.
+
+**Mehrere Gruppen gleichzeitig** (bis zu fünf, z. B. Clan und Freunde): jede Gruppe hat ihren
+eigenen Code, einen eigenen Namen (nur für dich sichtbar) und einen eigenen Schalter. Jede
+Gruppe sieht nur ihre eigenen Mitglieder, deine Position, dein Ziel und dein Marker gehen an
+alle eingeschalteten Gruppen. Die Liste auf der großen Karte zeigt jede Gruppe mit ihrem
+Status; wer in zwei deiner Gruppen ist, wird auf der Karte nur einmal gezeichnet.
 
 Ohne eigenen Server: Die Mitglieder finden sich über das BitTorrent-DHT (ein signierter
 Eintrag unter einem Schlüssel, der aus dem Gruppencode abgeleitet ist) und verbinden sich
@@ -153,7 +159,7 @@ Im Startmenü unter **SCUM MiniMap Einstellungen**, mit `scum-minimap settings` 
 **Einstellungen …** in der Seitenleiste der großen Karte. Das Fenster ist wie im Original
 aufgebaut: dunkel, links die Kategorien **Allgemein** (Monitor, Positionsabfrage), **Minimap**
 (Ecke, Abstand, Größe, Ausschnitt, Deckkraft, Drehen, Markierungen), **Große Karte** (Ebenen,
-Deckkraft, Markierungen), **Tasten** und **Gruppe**. Mit `scum-minimap settings minimap|map|keys|group`
+Deckkraft, Markierungen), **Tasten** und **Gruppen**. Mit `scum-minimap settings minimap|map|keys|group`
 öffnet es direkt auf einer Seite. **Fertig** speichert und schließt.
 Eine laufende Minimap übernimmt die Anzeige-Einstellungen sofort; geänderte Tasten
 gelten nach dem nächsten Start.
@@ -177,7 +183,8 @@ Alles landet in `~/.config/scum-minimap/config.toml` (wird beim ersten Start ang
 | `map_grid`, `map_labels` | Sektorraster und Ortsnamen auf der großen Karte |
 | `map_opacity` | Deckkraft der großen Karte (0,2 bis 1) |
 | `always_visible` | auch zeigen, wenn SCUM nicht im Vordergrund ist |
-| `group_enabled`, `group_code`, `group_name` | Position mit der Gruppe teilen, Gruppencode, eigener Name |
+| `group_enabled`, `group_name` | Position mit den Gruppen teilen, eigener Name |
+| `[[groups]]` mit `code`, `label`, `enabled` | eine Gruppe: Code, eigener Name für sie, an/aus (ein altes `group_code` wird übernommen) |
 | `group_color` | eigene Farbe `#rrggbb`, leer: automatisch |
 | `group_relay` | eigener iroh-relay statt der öffentlichen (leer lassen, wenn es so geht) |
 | `only_in_game` | im Hauptmenü ausblenden, nur im laufenden Spiel zeigen (Standard an; erkannt über `SCUM.log` im Proton-Prefix, ohne Log wird normal gezeigt) |

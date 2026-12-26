@@ -67,7 +67,7 @@ impl Page {
             Page::Minimap => "Minimap",
             Page::Map => "Große Karte",
             Page::Keys => "Tasten",
-            Page::Group => "Gruppe",
+            Page::Group => "Gruppen",
         }
     }
 }
@@ -478,28 +478,71 @@ impl SettingsApp {
              die Mitglieder finden sich über das BitTorrent-DHT und verbinden sich direkt miteinander.",
             14.0,
         ));
-        section(ui, "Gruppe", |ui| {
-            row(ui, "Position mit der Gruppe teilen", None, |ui| toggle(ui, &mut self.config.group_enabled));
+        section(ui, "Deine Gruppen", |ui| {
+            ui.label(muted("Du kannst in mehreren Gruppen gleichzeitig sein, z. B. Clan und Freunde. Jede Gruppe sieht nur ihre eigenen Mitglieder.", 13.0));
+            let mut remove = None;
+            let count = self.config.groups.len();
+            for i in 0..count {
+                let title = self.config.group_label(i);
+                ui.push_id(i, |ui| {
+                    separator(ui);
+                    row(ui, &title, Some("An: du bist in dieser Gruppe online."), |ui| {
+                        if button(ui, "Entfernen", false, true) {
+                            remove = Some(i);
+                        }
+                        ui.add_space(8.0);
+                        toggle(ui, &mut self.config.groups[i].enabled);
+                    });
+                    let g = &mut self.config.groups[i];
+                    row(ui, "Name der Gruppe", Some("Nur für dich, z. B. Clan oder Freunde"), |ui| {
+                        ui.add_sized([220.0, 30.0], egui::TextEdit::singleline(&mut g.label).char_limit(24).hint_text(title.as_str()))
+                    });
+                    row(ui, "Gruppencode", Some("Erstelle einen neuen Code und schick ihn deinen Mitspielern, oder trag ihren ein."), |ui| {
+                        if button(ui, "Neu", false, true) {
+                            g.code = crate::group::new_code();
+                        }
+                        if button(ui, "Kopieren", false, !g.code.is_empty()) {
+                            ui.ctx().copy_text(g.code.clone());
+                            self.message = "Gruppencode kopiert.".into();
+                        }
+                        ui.add_sized([170.0, 30.0], egui::TextEdit::singleline(&mut g.code).char_limit(64).hint_text("XXXXX-XXXXX"))
+                    });
+                });
+                let g = &self.config.groups[i];
+                let code = crate::group::normalize_code(&g.code);
+                if g.enabled && !crate::group::code_valid(&g.code) {
+                    ui.label(egui::RichText::new("Der Gruppencode braucht mindestens 8 Buchstaben oder Ziffern.").size(13.0).color(AMBER));
+                } else if self.config.groups[..i].iter().any(|o| crate::group::normalize_code(&o.code) == code) {
+                    ui.label(egui::RichText::new("Diesen Gruppencode hast du schon weiter oben eingetragen.").size(13.0).color(AMBER));
+                }
+            }
+            if let Some(i) = remove {
+                self.config.groups.remove(i);
+            }
+            separator(ui);
+            ui.add_space(8.0);
+            let full = self.config.groups.len() >= crate::config::MAX_GROUPS;
+            ui.horizontal(|ui| {
+                if button(ui, "Gruppe hinzufügen", self.config.groups.is_empty(), !full) {
+                    self.config.groups.push(crate::config::GroupEntry { code: crate::group::new_code(), label: String::new(), enabled: true });
+                    self.config.group_enabled = true;
+                }
+                if full {
+                    ui.label(muted(&format!("Höchstens {} Gruppen gleichzeitig.", crate::config::MAX_GROUPS), 13.0));
+                } else if self.config.groups.is_empty() {
+                    ui.label(muted("Noch keine Gruppe: füge eine hinzu und schick den Code deinen Mitspielern.", 13.0));
+                }
+            });
+            ui.add_space(4.0);
+        });
+        section(ui, "Du", |ui| {
+            row(ui, "Position mit deinen Gruppen teilen", Some("Aus: du bist in keiner Gruppe online."), |ui| toggle(ui, &mut self.config.group_enabled));
             separator(ui);
             row(ui, "Dein Name", Some("So sehen dich die anderen auf der Karte"), |ui| {
                 ui.add_sized([220.0, 30.0], egui::TextEdit::singleline(&mut self.config.group_name).char_limit(24).hint_text("z. B. h3adbang3r"))
             });
             separator(ui);
-            row(ui, "Gruppencode", Some("Erstelle einen neuen Code und schick ihn deinen Mitspielern, oder trag ihren ein."), |ui| {
-                if button(ui, "Neu", false, true) {
-                    self.config.group_code = crate::group::new_code();
-                }
-                if button(ui, "Kopieren", false, !self.config.group_code.is_empty()) {
-                    ui.ctx().copy_text(self.config.group_code.clone());
-                    self.message = "Gruppencode kopiert.".into();
-                }
-                ui.add_sized([170.0, 30.0], egui::TextEdit::singleline(&mut self.config.group_code).char_limit(64).hint_text("XXXXX-XXXXX"))
-            });
-            if self.config.group_enabled && !crate::group::code_valid(&self.config.group_code) {
-                ui.label(egui::RichText::new("Der Gruppencode braucht mindestens 8 Buchstaben oder Ziffern.").size(13.0).color(AMBER));
-            }
-            separator(ui);
-            row(ui, "Navigation mit der Gruppe teilen", Some("Die anderen sehen dein Ziel und deine Route in deiner Farbe."), |ui| {
+            row(ui, "Navigation mit deinen Gruppen teilen", Some("Die anderen sehen dein Ziel und deine Route in deiner Farbe."), |ui| {
                 toggle(ui, &mut self.config.group_share_nav)
             });
             separator(ui);

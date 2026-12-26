@@ -59,8 +59,8 @@ pub struct Renderer {
     pub size: u32,
     /// Other group members, drawn on the minimap and the full map.
     pub group: Vec<crate::group::Member>,
-    /// Group status line for the full map (None: group off).
-    pub group_status: Option<String>,
+    /// Status and members of each group for the full map (empty: no group).
+    pub group_cards: Vec<crate::group::GroupCard>,
     /// Routes of members who share their navigation (index into `group`).
     pub group_routes: Vec<(usize, Route)>,
     /// Our own group marker and our colour.
@@ -86,7 +86,7 @@ impl Renderer {
             *counts.entry(m.category).or_insert(0) += 1;
         }
         let names_de = crate::data::load_category_names(data);
-        Ok(Renderer { tiles, pois, counts, names_de, font, sections: sections.iter().cloned().collect(), size: size.max(120), group: Vec::new(), group_status: None, group_routes: Vec::new(), own_pin: None })
+        Ok(Renderer { tiles, pois, counts, names_de, font, sections: sections.iter().cloned().collect(), size: size.max(120), group: Vec::new(), group_cards: Vec::new(), group_routes: Vec::new(), own_pin: None })
     }
 
     pub fn set_options(&mut self, size: u32, sections: &[String]) {
@@ -504,11 +504,10 @@ impl Renderer {
 
     /// Group status and members with distance, bottom left of the full map.
     fn draw_group_card(&self, pm: &mut Pixmap, h: u32, position: Option<Position>) {
-        let Some(status) = &self.group_status else { return };
-        let rows: Vec<(String, [u8; 3])> = self
-            .group
-            .iter()
-            .map(|m| {
+        if self.group_cards.is_empty() {
+            return;
+        }
+        let member_row = |m: &crate::group::Member| {
                 let detail = match (m.position, position) {
                     _ if m.stale => "keine Verbindung".to_string(),
                     (Some(theirs), Some(mine)) => {
@@ -523,29 +522,44 @@ impl Renderer {
                     (None, _) => "nicht im Spiel".to_string(),
                 };
                 (format!("{}  ·  {detail}", m.name), member_color(m))
-            })
+        };
+        // One block per group: its status line, then its members.
+        let blocks: Vec<(&str, Vec<(String, [u8; 3])>)> = self
+            .group_cards
+            .iter()
+            .map(|c| (c.status.as_str(), c.members.iter().filter_map(|i| self.group.get(*i)).map(member_row).collect()))
             .collect();
         let s = crate::mapui::scale(h);
         let px = 14.0 * s;
-        let width = rows
+        let width = blocks
             .iter()
-            .map(|r| self.text_width(&r.0, px) + 34.0 * s)
-            .fold(self.text_width(status, px) + 24.0 * s, f32::max)
-            .max(220.0 * s);
+            .flat_map(|(status, rows)| std::iter::once(self.text_width(status, px) + 24.0 * s).chain(rows.iter().map(|r| self.text_width(&r.0, px) + 34.0 * s)))
+            .fold(220.0 * s, f32::max);
         let row_h = 22.0 * s;
-        let height = 36.0 * s + rows.len() as f32 * row_h;
+        let gap = 10.0 * s;
+        let height = blocks.iter().map(|(_, rows)| 36.0 * s + rows.len() as f32 * row_h).sum::<f32>() + gap * (blocks.len() - 1) as f32;
         // Above the zoom/opacity bar (bottom left, 72 px high incl. margin).
-        let (x, y) = (20.0 * s, h as f32 - 84.0 * s - height);
-        if let Some(r) = Rect::from_xywh(x, y, width, height) {
+        let (x, top) = (20.0 * s, h as f32 - 84.0 * s - height);
+        if let Some(r) = Rect::from_xywh(x, top, width, height) {
             crate::mapui::card(pm, r, crate::mapui::SURFACE, crate::mapui::BORDER, 9.0 * s, None);
         }
-        self.draw_text(pm, status, x + 12.0 * s, y + 23.0 * s, px, [233, 238, 242], None);
-        for (i, (text, c)) in rows.iter().enumerate() {
-            let ry = y + 34.0 * s + i as f32 * row_h;
-            if let Some(dot) = PathBuilder::from_circle(x + 18.0 * s, ry + 10.0 * s, 5.0 * s) {
-                pm.fill_path(&dot, &paint(Color::from_rgba8(c[0], c[1], c[2], 255)), FillRule::Winding, Transform::identity(), None);
+        let mut y = top;
+        for (n, (status, rows)) in blocks.iter().enumerate() {
+            if n > 0 {
+                if let Some(line) = Rect::from_xywh(x + 12.0 * s, y - gap / 2.0 - 0.5 * s, width - 24.0 * s, 1.0 * s) {
+                    let c = crate::mapui::BORDER;
+                    pm.fill_rect(line, &paint(Color::from_rgba8(c[0], c[1], c[2], 255)), Transform::identity(), None);
+                }
             }
-            self.draw_text(pm, text, x + 30.0 * s, ry + 15.0 * s, px, [210, 216, 222], None);
+            self.draw_text(pm, status, x + 12.0 * s, y + 23.0 * s, px, [233, 238, 242], None);
+            for (i, (text, c)) in rows.iter().enumerate() {
+                let ry = y + 34.0 * s + i as f32 * row_h;
+                if let Some(dot) = PathBuilder::from_circle(x + 18.0 * s, ry + 10.0 * s, 5.0 * s) {
+                    pm.fill_path(&dot, &paint(Color::from_rgba8(c[0], c[1], c[2], 255)), FillRule::Winding, Transform::identity(), None);
+                }
+                self.draw_text(pm, text, x + 30.0 * s, ry + 15.0 * s, px, [210, 216, 222], None);
+            }
+            y += 36.0 * s + rows.len() as f32 * row_h + gap;
         }
     }
 

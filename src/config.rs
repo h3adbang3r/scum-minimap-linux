@@ -4,6 +4,21 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// One group in the settings.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct GroupEntry {
+    /// Everyone with the same code is in the same group.
+    pub code: String,
+    /// Our own name for the group (only shown to us); empty: "Gruppe N".
+    pub label: String,
+    /// Off: kept in the list but not joined.
+    pub enabled: bool,
+}
+
+/// At most this many groups at once (each runs its own connection).
+pub const MAX_GROUPS: usize = 5;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {
@@ -60,8 +75,11 @@ pub struct Config {
     pub data_dir: String,
     /// Share positions with a group (peer to peer, see group.rs).
     pub group_enabled: bool,
-    /// Group code: everyone with the same code is in the same group.
+    /// Old single group code (before 0.5.0); moved into `groups` on load.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub group_code: String,
+    /// Groups we are in at the same time (each with its own code).
+    pub groups: Vec<GroupEntry>,
     /// Name shown to the other members.
     pub group_name: String,
     /// Own colour "#rrggbb"; empty: automatic.
@@ -109,6 +127,7 @@ impl Default for Config {
             data_dir: String::new(),
             group_enabled: false,
             group_code: String::new(),
+            groups: Vec::new(),
             group_name: String::new(),
             group_color: String::new(),
             group_relay: String::new(),
@@ -134,7 +153,35 @@ impl Config {
             return Ok(config);
         }
         let text = std::fs::read_to_string(&path)?;
-        toml::from_str(&text).with_context(|| format!("invalid config {}", path.display()))
+        let mut config: Config = toml::from_str(&text).with_context(|| format!("invalid config {}", path.display()))?;
+        if let Some(code) = config.migrate() {
+            config.move_old_key(&code);
+        }
+        Ok(config)
+    }
+
+    /// Moves the single group code of older versions into the group list; returns it.
+    fn migrate(&mut self) -> Option<String> {
+        let code = std::mem::take(&mut self.group_code);
+        if code.trim().is_empty() {
+            return None;
+        }
+        if !self.groups.iter().any(|g| crate::group::normalize_code(&g.code) == crate::group::normalize_code(&code)) {
+            self.groups.insert(0, GroupEntry { code: code.clone(), label: String::new(), enabled: true });
+        }
+        Some(code)
+    }
+
+    /// The old single network key becomes the key of the migrated group, so
+    /// its members still know our member id.
+    fn move_old_key(&self, code: &str) {
+        if let Some(dir) = Self::path().parent() {
+            let (old, new) = (dir.join("group-key"), crate::group::key_file(dir, code));
+            if old.exists() && !new.exists() {
+                let _ = new.parent().map(std::fs::create_dir_all);
+                let _ = std::fs::rename(&old, &new);
+            }
+        }
     }
 
     pub fn data_dir(&self) -> PathBuf {
@@ -156,19 +203,39 @@ impl Config {
 }
 
 impl Config {
-    /// Group settings, or None while the group is off or the code too short.
-    pub fn group_settings(&self, verbose: bool) -> Option<crate::group::Settings> {
-        if !self.group_enabled || !crate::group::code_valid(&self.group_code) {
-            return None;
+    /// Settings of every group to join: switched on, code long enough, each code once.
+    pub fn group_settings(&self, verbose: bool) -> Vec<crate::group::Settings> {
+        if !self.group_enabled {
+            return Vec::new();
         }
-        Some(crate::group::Settings {
-            code: self.group_code.clone(),
-            name: self.group_name.trim().to_string(),
-            color: crate::group::parse_color(&self.group_color),
-            relay: self.group_relay.trim().to_string(),
-            key_file: Self::path().parent().map(|d| d.join("group-key")),
-            verbose,
-        })
+        let mut seen = Vec::new();
+        let mut out = Vec::new();
+        for (i, g) in self.groups.iter().enumerate() {
+            let code = crate::group::normalize_code(&g.code);
+            if !g.enabled || !crate::group::code_valid(&code) || seen.contains(&code) || out.len() >= MAX_GROUPS {
+                continue;
+            }
+            seen.push(code);
+            out.push(crate::group::Settings {
+                code: g.code.clone(),
+                label: self.group_label(i),
+                name: self.group_name.trim().to_string(),
+                color: crate::group::parse_color(&self.group_color),
+                relay: self.group_relay.trim().to_string(),
+                key_file: Self::path().parent().map(|d| crate::group::key_file(d, &g.code)),
+                verbose,
+            });
+        }
+        out
+    }
+
+    /// The name we show for group `i`: its label, or "Gruppe" / "Gruppe N".
+    pub fn group_label(&self, i: usize) -> String {
+        match self.groups.get(i).map(|g| g.label.trim()) {
+            Some(l) if !l.is_empty() => l.chars().take(24).collect(),
+            _ if self.groups.len() <= 1 => "Gruppe".into(),
+            _ => format!("Gruppe {}", i + 1),
+        }
     }
 
     pub fn save(&self) -> Result<()> {
@@ -197,4 +264,30 @@ pub struct Monitor {
     pub height: i32,
     pub x: i32,
     pub y: i32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn groups_round_trip_and_old_code_moves() {
+        let mut c: Config = toml::from_str("group_enabled = true\ngroup_code = \"ABCDE-FGHIJ\"\ngroup_name = \"h3adbang3r\"\n").unwrap();
+        c.migrate();
+        assert_eq!(c.groups, vec![GroupEntry { code: "ABCDE-FGHIJ".into(), label: String::new(), enabled: true }]);
+        assert_eq!(c.group_label(0), "Gruppe");
+        c.groups.push(GroupEntry { code: "KLMNO-PQRST".into(), label: "Clan".into(), enabled: true });
+        c.groups.push(GroupEntry { code: "abcde fghij".into(), label: String::new(), enabled: true });
+        c.groups.push(GroupEntry { code: "ZZZZZ-ZZZZZ".into(), label: String::new(), enabled: false });
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(!text.contains("group_code"));
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.groups, c.groups);
+        // Same code twice and switched-off groups are not joined.
+        let joined: Vec<String> = back.group_settings(false).into_iter().map(|s| s.label).collect();
+        assert_eq!(joined, ["Gruppe 1", "Clan"]);
+        let mut off = back.clone();
+        off.group_enabled = false;
+        assert!(off.group_settings(false).is_empty());
+    }
 }
