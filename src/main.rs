@@ -2,7 +2,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
-mod clock;
 mod config;
 mod data;
 mod game_state;
@@ -205,8 +204,6 @@ fn render_test(args: &[String]) -> Result<()> {
         view_metres: args.get(2).and_then(|v| v.parse().ok()).unwrap_or(config.view_metres),
         rotate: args.get(3).is_some_and(|v| v == "rotate"),
         nav,
-        // Preview of the in-game clock: SCUM_MINIMAP_CLOCK=21:40 (n = night).
-        clock: std::env::var("SCUM_MINIMAP_CLOCK").ok().map(|c| (c.trim_end_matches('n').to_string(), !c.ends_with('n'))),
     };
     let pm = if args.get(3).is_some_and(|v| v == "scum") {
         // What lies over SCUM's own map (below 1.0×): hint and group members.

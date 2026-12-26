@@ -81,10 +81,6 @@ struct SettingsApp {
     message: String,
     page: Page,
     styled: bool,
-    /// Time typed for setting the in-game clock.
-    clock_input: String,
-    /// Time settings found in SCUM.log.
-    log_time: crate::clock::TimeSettings,
 }
 
 /// Semibold text in the original's sizes.
@@ -413,7 +409,6 @@ impl SettingsApp {
             separator(ui);
             row(ui, "Karte mit Blickrichtung drehen", None, |ui| toggle(ui, &mut self.config.rotate));
         });
-        self.clock_section(ui);
         if !self.sections.is_empty() {
             section(ui, "Markierungen auf der Minimap", |ui| {
                 for (i, section) in self.sections.iter().enumerate() {
@@ -424,58 +419,6 @@ impl SettingsApp {
                 }
             });
         }
-    }
-
-    /// SCUM tells nobody its time of day: set once from the in-game watch,
-    /// the clock runs on with the time speed.
-    fn clock_section(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Ingame-Uhr", |ui| {
-            row(ui, "Uhrzeit auf der Minimap zeigen", Some("Rechts unten in der Infozeile, mit Sonne oder Mond."), |ui| {
-                toggle(ui, &mut self.config.clock_enabled)
-            });
-            separator(ui);
-            row(ui, "Uhr stellen", Some("Uhrzeit von der Armbanduhr im Spiel eintragen (z. B. 14:30) und „Stellen“ drücken."), |ui| {
-                let stellen = button(ui, "Stellen", true, crate::clock::parse_time(&self.clock_input).is_some());
-                let field = ui.add_sized([84.0, 30.0], egui::TextEdit::singleline(&mut self.clock_input).hint_text("hh:mm"));
-                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if stellen || enter {
-                    if let Some(t) = crate::clock::parse_time(&self.clock_input) {
-                        self.config.clock_set_game = t;
-                        self.config.clock_set_unix = crate::clock::now_unix();
-                        self.config.clock_enabled = true;
-                        self.clock_input.clear();
-                        self.save();
-                    }
-                }
-            });
-            separator(ui);
-            let found = match self.log_time.speed {
-                Some(v) => format!("Automatisch: {v} aus SCUM.log."),
-                None => format!("Automatisch: {} (SCUM-Standard, nicht im SCUM.log gefunden).", crate::clock::DEFAULT_SPEED),
-            };
-            let hint = format!("{found} Geht die Uhr vor oder nach, passt der Server einen eigenen Wert an.");
-            row(ui, "Zeitfaktor", Some(&hint), |ui| {
-                ui.add_sized(
-                    [84.0, 30.0],
-                    egui::DragValue::new(&mut self.config.clock_speed)
-                        .range(0.0..=100.0)
-                        .speed(0.01)
-                        .max_decimals(2)
-                        .custom_formatter(|v, _| if v <= 0.0 { "auto".into() } else { format!("{v:.2}") }),
-                )
-            });
-            separator(ui);
-            let now = crate::app::clock_now(&self.saved, &self.log_time);
-            let status = match now {
-                Some(t) => format!("{} Uhr", crate::clock::format_hm(t)),
-                None if self.saved.clock_set_unix > 0.0 => "ausgeschaltet".into(),
-                None => "noch nicht gestellt".into(),
-            };
-            row(ui, "Ingame-Zeit jetzt", Some("So zeigt es die Minimap. Wetter verrät SCUM leider nicht."), |ui| ui.label(strong(&status, 16.0)));
-            if now.is_some() {
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
-            }
-        });
     }
 
     fn map(&mut self, ui: &mut egui::Ui) {
@@ -774,12 +717,6 @@ pub fn run(page: Option<&str>) -> Result<()> {
             _ => Page::General,
         },
         styled: false,
-        clock_input: String::new(),
-        log_time: {
-            let mut watch = crate::game_state::LogWatch::new();
-            watch.poll();
-            watch.time()
-        },
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
